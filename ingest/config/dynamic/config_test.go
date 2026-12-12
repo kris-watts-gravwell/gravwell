@@ -856,3 +856,52 @@ func TestPushCannotResurrectAPolledDelete(t *testing.T) {
 		}
 	}
 }
+
+// TestStartSweepsTempFilesFromAnInterruptedWrite covers a crash between creating a temp
+// file and renaming it.  Every write picks a fresh name, so nothing overwrites the
+// leftover; Start removes it, and nothing that only resembles one.
+func TestStartSweepsTempFilesFromAnInterruptedWrite(t *testing.T) {
+	dir := t.TempDir()
+	id := uuid.New().String()
+	stale := []string{
+		`tester_beat_` + id + `.conf.0123456789abcdef.temp`, // empty, the crash came before the write
+		`okta_prod_x_` + uuid.New().String() + `.conf.fedcba9876543210.temp`,
+	}
+	kept := []string{
+		`tester_beat_` + id + `.conf`,                      // a finished config
+		`tester_beat_` + id + `.conf.temp`,                 // no random part, not one of ours
+		`operator.conf.0123456789abcdef.temp`,              // not a runner's file name
+		`tester_beat_` + id + `.ini.0123456789abcdef.temp`, // not a config
+		`notes.temp`,
+	}
+	for i, n := range append(append([]string{}, stale...), kept...) {
+		body := ``
+		if i > 0 {
+			body = remoteMarker + "\n"
+		}
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// a directory with a matching name is not a file we wrote
+	sub := `tester_dir_` + id + `.conf.00112233aabbccdd.temp`
+	if err := os.Mkdir(filepath.Join(dir, sub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	kept = append(kept, sub)
+
+	dcm := newLoadManager(t, dir)
+	if err := dcm.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range stale {
+		if _, err := os.Lstat(filepath.Join(dir, n)); !os.IsNotExist(err) {
+			t.Errorf("%s was left behind (%v)", n, err)
+		}
+	}
+	for _, n := range kept {
+		if _, err := os.Lstat(filepath.Join(dir, n)); err != nil {
+			t.Errorf("%s should have been kept: %v", n, err)
+		}
+	}
+}

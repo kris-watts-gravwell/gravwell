@@ -121,16 +121,10 @@ func (a *API) Mux() (m *rpc.Mux, err error) {
 // that UUID, pushes skip one of them, and ForgetIngester believes it is not connected.
 func (a *API) OnSession(s *rpc.Session) {
 	id := s.ID()
-	a.mtx.Lock()
-	old := a.ingesters[id]
-	a.ingesters[id] = s
-	a.mtx.Unlock()
-	if old != nil && old != s {
-		a.lgr.Warn("ingester connected again while its previous session was open, closing the previous one",
-			log.KV("id", id),
-			log.KV("remote", s.RemoteAddr()),
-			log.KV("previous-remote", old.RemoteAddr()))
-		old.Close()
+	if _, ok := a.track(s); !ok {
+		// a newer session for this UUID got here first, through its own calls or its
+		// own OnSession: this one is the stale copy, and track already closed it
+		return
 	}
 	a.lgr.Info("ingester connected",
 		log.KV("id", id),
@@ -139,13 +133,54 @@ func (a *API) OnSession(s *rpc.Session) {
 
 	<-s.Done()
 
+	a.untrack(s)
+	a.lgr.Info("ingester disconnected", log.KV("id", id), log.KVErr(s.Err()))
+}
+
+// track makes s the session tracked for its UUID unless a newer one already is.  Of two
+// sessions for one UUID the newer wins, whichever of them reaches here first: OnSession
+// runs alongside a session's first calls, so a reconnect's first call can arrive before
+// its OnSession has replaced the previous session, and arrival order says nothing.
+//
+// The loser is closed.  first reports that s was not tracked before this call, and ok
+// that s is the tracked session afterwards.
+func (a *API) track(s *rpc.Session) (first, ok bool) {
+	id := s.ID()
 	a.mtx.Lock()
-	// only drop it if it is still ours, a reconnect may have replaced us already
-	if cur, ok := a.ingesters[id]; ok && cur == s {
-		delete(a.ingesters, id)
+	cur, tracked := a.ingesters[id]
+	switch {
+	case cur == s:
+		ok = true
+	case !tracked || s.NewerThan(cur):
+		a.ingesters[id] = s
+		first, ok = true, true
 	}
 	a.mtx.Unlock()
-	a.lgr.Info("ingester disconnected", log.KV("id", id), log.KVErr(s.Err()))
+
+	switch {
+	case !ok:
+		a.lgr.Warn("closing a session a newer one for the same ingester replaced",
+			log.KV("id", id),
+			log.KV("remote", s.RemoteAddr()),
+			log.KV("newer-remote", cur.RemoteAddr()))
+		s.Close()
+	case tracked && cur != s:
+		a.lgr.Warn("ingester connected again while its previous session was open, closing the previous one",
+			log.KV("id", id),
+			log.KV("remote", s.RemoteAddr()),
+			log.KV("previous-remote", cur.RemoteAddr()))
+		cur.Close()
+	}
+	return
+}
+
+// untrack drops s from the tracked set unless a newer session has already replaced it.
+func (a *API) untrack(s *rpc.Session) {
+	a.mtx.Lock()
+	if cur, ok := a.ingesters[s.ID()]; ok && cur == s {
+		delete(a.ingesters, s.ID())
+	}
+	a.mtx.Unlock()
 }
 
 // ErrIngesterConnected is returned when an operation requires an ingester that is not
@@ -452,40 +487,29 @@ func (a *API) targeted(s *rpc.Session, rd dynamic.RunnerDefinition) pushAction {
 // claim makes sure the calling session is the one tracked for its UUID before a handler
 // touches the store on its behalf.
 //
-// A session replaced by a newer one for the same UUID is refused, see OnSession.  One not
+// A session replaced by a newer one for the same UUID is refused, see track.  One not
 // tracked yet is tracked here: OnSession runs alongside a session's first calls rather
 // than before them, and an untracked session registering kinds is what ForgetIngester
 // would otherwise race, finding nobody connected and deleting the registration that
-// session had just written.  Doing it under the lock ForgetIngester holds is what closes
+// session had just written.  Tracking under the lock ForgetIngester holds is what closes
 // that.
 func (a *API) claim(ctx context.Context) error {
 	s, ok := rpc.SessionFrom(ctx)
 	if !ok {
 		return nil
 	}
-	a.mtx.Lock()
-	defer a.mtx.Unlock()
-	switch cur, tracked := a.ingesters[s.ID()]; {
-	case !tracked:
-		a.ingesters[s.ID()] = s
+	first, ok := a.track(s)
+	if !ok {
+		return errSuperseded
+	} else if first {
 		// OnSession drops it when it ends, but an API used without OnSession would
 		// otherwise list it as connected forever
-		go a.untrackWhenDone(s)
-	case cur != s:
-		return errSuperseded
+		go func() {
+			<-s.Done()
+			a.untrack(s)
+		}()
 	}
 	return nil
-}
-
-// untrackWhenDone drops a session from the tracked set once it ends, unless a newer one
-// has already replaced it.
-func (a *API) untrackWhenDone(s *rpc.Session) {
-	<-s.Done()
-	a.mtx.Lock()
-	if cur, ok := a.ingesters[s.ID()]; ok && cur == s {
-		delete(a.ingesters, s.ID())
-	}
-	a.mtx.Unlock()
 }
 
 // errSuperseded refuses a call from a session a newer one for the same UUID replaced.

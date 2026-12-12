@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -530,11 +531,49 @@ func (dcm *DynamicConfigManager) Start() (err error) {
 	if dcm.running {
 		err = errors.New("already running")
 	} else {
+		dcm.sweepTempFilesLocked()
 		dcm.start()
 		dcm.running = true
 	}
 	dcm.mtx.Unlock()
 	return
+}
+
+// tempFileSuffix matches the suffix writeConfFile puts on a configuration it is writing.
+var tempFileSuffix = regexp.MustCompile(`\.[0-9a-f]{16}\.temp$`)
+
+// sweepTempFilesLocked deletes the temp files a crash mid-write left in storage.  Each
+// write picks a fresh random name, see writeConfFile, so nothing else ever reuses one and
+// without this every crash would leave another behind.
+//
+// Only names writeConfFile could have produced are touched: the random suffix on the name
+// of a runner's file.  The marker cannot decide it, the crash may have left the file
+// empty.  It runs before the session starts, holding the lock every write holds, so no
+// write of ours is in flight.
+func (dcm *DynamicConfigManager) sweepTempFilesLocked() {
+	if dcm.Storage == `` {
+		return
+	}
+	dents, err := os.ReadDir(dcm.Storage)
+	if err != nil {
+		return // a missing directory has nothing in it, and anything else Load reports
+	}
+	for _, dent := range dents {
+		name := dent.Name()
+		loc := tempFileSuffix.FindStringIndex(name)
+		if loc == nil || !dent.Type().IsRegular() {
+			continue
+		} else if _, _, ok := parseRunnerFile(name[:loc[0]]); !ok || filepath.Ext(name[:loc[0]]) != confExt {
+			continue
+		}
+		pth := filepath.Join(dcm.Storage, name)
+		if err = os.Remove(pth); err != nil && !os.IsNotExist(err) {
+			dcm.lgr.Error("dynamic config failed to remove a temp file left by an interrupted write",
+				log.KV("file", pth), log.KVErr(err))
+			continue
+		}
+		dcm.lgr.Info("dynamic config removed a temp file left by an interrupted write", log.KV("file", pth))
+	}
 }
 
 // pinnedHereLocked refuses a configuration of a singleton kind unless it is pinned to this

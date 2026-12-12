@@ -134,3 +134,68 @@ func TestThrottleIgnoresForwardingHeadersByDefault(t *testing.T) {
 		t.Errorf("a second attempt from the same address with a new X-Forwarded-For got %d, want %d", codes[1], http.StatusTooManyRequests)
 	}
 }
+
+// TestReconnectBeforeOnSessionIsNotRefused covers OnSession running behind a session's
+// first calls, which it is allowed to: it runs in its own goroutine.  An ingester whose
+// previous session is still open reconnects and calls at once.  The newer session has to
+// win whichever of claim and OnSession sees it first, and a late OnSession for the older
+// one must not take its place back.
+func TestReconnectBeforeOnSessionIsNotRefused(t *testing.T) {
+	store := NewStore()
+	api := server.NewAPI(store, nil)
+	mux, err := api.Mux()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const lag = 300 * time.Millisecond
+	rsrv, err := rpc.NewServer(rpc.ServerConfig{Token: testSecret, Handlers: mux, AuthRateWindow: -1,
+		OnSession: func(s *rpc.Session) {
+			time.Sleep(lag)
+			api.OnSession(s)
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(rsrv)
+	defer ts.Close()
+
+	id := uuid.New()
+	ctx, cf := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cf()
+	dialAndRegister := func(what string) *rpc.Session {
+		t.Helper()
+		s, err := rpc.Dial(ctx, rpc.ClientConfig{Webserver: ts.URL, Path: client.INGESTERS_CONTROL_URL, Token: testSecret, ID: id, PingInterval: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		if err = s.Call(ctx, dynamic.MethodRegisterKinds, dynamic.RegisterKindsRequest{Kinds: []dynamic.RunnerDefinition{{Kind: testerKind}}}, nil); err != nil {
+			t.Fatalf("the %s session's first call was refused: %v", what, err)
+		}
+		return s
+	}
+	older := dialAndRegister(`older`)
+	newer := dialAndRegister(`newer`) // both OnSession calls are still sleeping
+
+	select {
+	case <-older.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the older session is still open after a newer one for its UUID called in")
+	}
+	time.Sleep(2 * lag) // let both late OnSession calls run
+	if err = newer.Ping(ctx); err != nil {
+		t.Fatalf("the newer session was closed by a late OnSession: %v", err)
+	}
+	if c := api.Connected(); len(c) != 1 {
+		t.Fatalf("tracking %d sessions, want 1", len(c))
+	} else {
+		select {
+		case <-c[0].Done():
+			t.Fatal("the tracked session is the closed older one")
+		default:
+		}
+	}
+	if err = api.ForgetIngester(id); !errors.Is(err, server.ErrIngesterConnected) {
+		t.Fatalf("forgetting the reconnected ingester returned %v, want %v", err, server.ErrIngesterConnected)
+	}
+}

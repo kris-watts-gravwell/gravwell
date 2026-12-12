@@ -47,6 +47,7 @@ type Session struct {
 	id     uuid.UUID
 	class  string
 	remote string
+	seq    uint64 // creation order, see NewerThan
 
 	idleTimeout time.Duration
 
@@ -82,6 +83,9 @@ type Session struct {
 	err    error
 }
 
+// sessionSeq numbers sessions in the order they are created, see NewerThan.
+var sessionSeq atomic.Uint64
+
 // newSession wraps an already authenticated connection.
 func newSession(conn *websocket.Conn, mux *Mux, lgr *log.Logger, id uuid.UUID, class string, keys sessionKeys, maxInflight int, idle time.Duration) *Session {
 	if lgr == nil {
@@ -109,6 +113,7 @@ func newSession(conn *websocket.Conn, mux *Mux, lgr *log.Logger, id uuid.UUID, c
 		sem:          make(chan struct{}, maxInflight),
 		wlock:        make(chan struct{}, 1),
 		writeTimeout: defaultWriteTimeout,
+		seq:          sessionSeq.Add(1),
 		done:         make(chan struct{}),
 		served:       make(chan struct{}),
 	}
@@ -151,6 +156,12 @@ func (s *Session) Class() string { return s.class }
 
 // RemoteAddr is the peer address, for logging.
 func (s *Session) RemoteAddr() string { return s.remote }
+
+// NewerThan reports whether s was created after o, in this process.  A session is created
+// once its handshake completes, so of two sessions for one ingester the newer is the
+// later connection.  Callbacks such as ServerConfig.OnSession run alongside a session's
+// first calls rather than before them, so arrival order at the caller cannot tell it.
+func (s *Session) NewerThan(o *Session) bool { return o == nil || s.seq > o.seq }
 
 // Done is closed when the session ends, for whatever reason.
 func (s *Session) Done() <-chan struct{} { return s.done }

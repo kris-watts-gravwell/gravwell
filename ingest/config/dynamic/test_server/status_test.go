@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"uuid"
@@ -81,10 +82,7 @@ func TestTesterBadIntervalReportsUp(t *testing.T) {
 	if err := h.store.PutRunner(testerRunner(t, runner, `beat`, `1s`)); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, `the good runner to be written`, func() bool {
-		ents, _ := os.ReadDir(storage)
-		return len(ents) == 1
-	})
+	waitFor(t, `the good runner to be written`, func() bool { return len(confFiles(t, storage)) == 1 })
 	waitFor(t, `the good runner to report clean`, func() bool {
 		st, ok := statusOf(t, h, runner)
 		return ok && st.OK()
@@ -272,7 +270,9 @@ func TestTesterBadIntervalRefusesPush(t *testing.T) {
 }
 
 // onlyFile asserts the directory holds exactly one file and returns its path.
-// confFiles lists what is in a storage directory.
+// confFiles lists the .conf files in a storage directory, which is what a loader sees.  A
+// write in flight also leaves a randomly named .temp file there for a moment, and counting
+// that as a config makes a wait finish early or never.
 func confFiles(t *testing.T, dir string) (names []string) {
 	t.Helper()
 	ents, err := os.ReadDir(dir)
@@ -280,23 +280,18 @@ func confFiles(t *testing.T, dir string) (names []string) {
 		t.Fatal(err)
 	}
 	for _, e := range ents {
-		names = append(names, e.Name())
+		if filepath.Ext(e.Name()) == `.conf` {
+			names = append(names, e.Name())
+		}
 	}
 	return
 }
 
 func onlyFile(t *testing.T, dir string) string {
 	t.Helper()
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ents) != 1 {
-		names := make([]string, 0, len(ents))
-		for _, e := range ents {
-			names = append(names, e.Name())
-		}
+	names := confFiles(t, dir)
+	if len(names) != 1 {
 		t.Fatalf("expected exactly one config in %s, got %v", dir, names)
 	}
-	return dir + string(os.PathSeparator) + ents[0].Name()
+	return filepath.Join(dir, names[0])
 }
