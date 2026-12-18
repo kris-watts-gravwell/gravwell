@@ -96,31 +96,31 @@ type RegisterKindsRequest struct {
 // RunnerQuery asks for the configurations an ingester should be running.
 //
 // The filters are how a webserver decides what belongs to whom: Kinds is what this build
-// can actually run, and ID, Class and Groups are what an Assignment can point at.  A server
+// can actually run, and ID, Class and Pools are what an Assignment can point at.  A server
 // returns a runner when its kind is supported here and its assignment names this ingester,
-// names this class, names a group this ingester is in, or names nobody at all.
+// names this class, names a pool this ingester is in, or names nobody at all.
 type RunnerQuery struct {
 	ID    uuid.UUID
 	Class string   `json:",omitempty"`
 	Kinds []string `json:",omitempty"`
 
-	// Groups is the groups this ingester belongs to.
+	// Pools is the pools this ingester belongs to.
 	//
 	// The server fills this in from its own membership data.  It is never read off the
-	// wire, and an ingester does not get to say what groups it is in: a request body
-	// claiming membership of a group would be handing out every configuration pinned to
-	// that group to whoever asked for it.  ID and Class come from the authenticated
+	// wire, and an ingester does not get to say what pools it is in: a request body
+	// claiming membership of a pool would be handing out every configuration pinned to
+	// that pool to whoever asked for it.  ID and Class come from the authenticated
 	// session for the same reason.
 	//
 	// It is a field on the query rather than an argument to Matches so that one rule
 	// covers the poll and the push, which is the only way those two can agree.
-	Groups []string `json:",omitempty"`
+	Pools []string `json:",omitempty"`
 
 	// SingletonKinds names the kinds this ingester knows to be singletons, so a runner of
 	// one is held to the singleton rule in Matches even when it was saved before its kind
 	// became one and still carries Singleton false.
 	//
-	// Unlike Groups this may be read off the wire.  It can only ever make Matches answer
+	// Unlike Pools this may be read off the wire.  It can only ever make Matches answer
 	// no, and only for the ingester that sent it, so an ingester that claims more
 	// singletons than it has is just refusing configurations meant for it.  A server adds
 	// to it from the registrations it holds rather than replacing it.
@@ -162,18 +162,18 @@ func (q RunnerQuery) Matches(rd RunnerDefinition) bool {
 	if !rd.Assigned.AllowsClass(q.Class) {
 		return false
 	}
-	return q.inGroup(rd.Assigned.Group)
+	return q.inPool(rd.Assigned.Pool)
 }
 
-// inGroup reports whether an assignment's group, if it sets one, names a group this
-// ingester is in.  An assignment that names no group is not filtered by group at all; one
-// that does reaches only the members, so a runner pinned to a group an ingester is not in
+// inPool reports whether an assignment's pool, if it sets one, names a pool this
+// ingester is in.  An assignment that names no pool is not filtered by pool at all; one
+// that does reaches only the members, so a runner pinned to a pool an ingester is not in
 // is handed to nobody rather than to everybody.
-func (q RunnerQuery) inGroup(group string) bool {
-	if group == `` {
+func (q RunnerQuery) inPool(pool string) bool {
+	if pool == `` {
 		return true
 	}
-	return slices.Contains(q.Groups, group)
+	return slices.Contains(q.Pools, pool)
 }
 
 func (q RunnerQuery) supports(kind string) bool {

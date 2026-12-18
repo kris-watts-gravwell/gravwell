@@ -373,7 +373,7 @@ func testStoreRunnerRoundTrip(t *testing.T, s Store) {
 	id := mustUUID(t)
 	pinned := mustUUID(t)
 	rd := runnerDef(`tester`, `first`, id)
-	rd.Assigned = &dynamic.Assignment{UUIDs: []uuid.UUID{pinned}, Classes: []string{`hosted`}, Group: `east`}
+	rd.Assigned = &dynamic.Assignment{UUIDs: []uuid.UUID{pinned}, Classes: []string{`hosted`}, Pool: `east`}
 	rd.Metadata = &dynamic.RunnerMetadata{Icon: `<svg xmlns="http://www.w3.org/2000/svg"/>`}
 	if err := s.PutRunner(rd); err != nil {
 		t.Fatalf("failed to store a runner: %v", err)
@@ -398,8 +398,8 @@ func testStoreRunnerRoundTrip(t *testing.T, s Store) {
 	if len(got.Assigned.Classes) != 1 || got.Assigned.Classes[0] != `hosted` {
 		t.Errorf("pinned classes came back %v, want [hosted]", got.Assigned.Classes)
 	}
-	if got.Assigned.Group != `east` {
-		t.Errorf("pinned group came back %q, want east", got.Assigned.Group)
+	if got.Assigned.Pool != `east` {
+		t.Errorf("pinned pool came back %q, want east", got.Assigned.Pool)
 	}
 
 	// the same UUID is an edit, not a second runner

@@ -304,15 +304,19 @@ func (v Variable) inEnum(s string) error {
 // UUIDs goes only to those ingesters, one listing Classes goes only to ingesters in one
 // of those classes, and one listing both goes only to an ingester that satisfies each.
 // An empty list is not a filter, so listing classes alone does not restrict by UUID.
+//
+// Pool is a third filter of the same kind: a configuration naming a pool goes only to
+// ingesters the webserver says are in it (see RunnerQuery.Pools), and an empty Pool is not
+// a filter.  Pools are the operator's grouping of ingesters, named apart from user groups.
 type Assignment struct {
 	UUIDs   []uuid.UUID `json:",omitempty"` // specific ingester instances
 	Classes []string    `json:",omitempty"` // classes of ingesters (hosted, http, etc...)
-	Group   string      `json:",omitempty"` // a free form group (user configured)
+	Pool    string      `json:",omitempty"` // a pool of ingesters, operator configured
 }
 
 // Empty reports whether this assignment narrows anything at all.
 func (a *Assignment) Empty() bool {
-	return a == nil || (len(a.UUIDs) == 0 && len(a.Classes) == 0 && a.Group == ``)
+	return a == nil || (len(a.UUIDs) == 0 && len(a.Classes) == 0 && a.Pool == ``)
 }
 
 // AllowsUUID reports whether an ingester's UUID passes the UUID filter.  An assignment
