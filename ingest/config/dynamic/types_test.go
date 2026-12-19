@@ -9,6 +9,7 @@
 package dynamic
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -416,5 +417,32 @@ func TestNamesMustBeINIIdentifiers(t *testing.T) {
 		if _, err := rd.INI(); !errors.Is(err, ErrInvalidName) {
 			t.Errorf("kind %q: expected %v, got %v", bad, ErrInvalidName, err)
 		}
+	}
+}
+
+// TestAssignmentPoolOnTheWire pins the JSON name of the pool filter.  The webserver, the
+// store and every ingester read an assignment by these names, so a rename that misses one
+// of them would quietly drop the filter and deliver the runner more widely.
+func TestAssignmentPoolOnTheWire(t *testing.T) {
+	b, err := json.Marshal(Assignment{Pool: `east`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != `{"Pool":"east"}` {
+		t.Fatalf("an assignment to a pool encodes as %s, want {\"Pool\":\"east\"}", b)
+	}
+	var a Assignment
+	if err = json.Unmarshal([]byte(`{"Pool":"east"}`), &a); err != nil {
+		t.Fatal(err)
+	}
+	if a.Pool != `east` || a.Empty() {
+		t.Fatalf("decoded %+v, want the pool east and a non-empty assignment", a)
+	}
+	b, err = json.Marshal(RunnerQuery{Pools: []string{`east`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"Pools":["east"]`) {
+		t.Fatalf("a query's pools encode as %s, want a Pools member", b)
 	}
 }

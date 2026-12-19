@@ -141,9 +141,9 @@ func TestRunnerQueryMatches(t *testing.T) {
 		{`class matches, uuid does not`, rd(`okta`, &Assignment{UUIDs: []uuid.UUID{other}, Classes: []string{`edge`}}), false},
 		{`neither matches`, rd(`okta`, &Assignment{UUIDs: []uuid.UUID{other}, Classes: []string{`core`}}), false},
 
-		// a group is still something we cannot evaluate
-		{`assigned to a group we cannot evaluate`, rd(`okta`, &Assignment{Group: `g`}), false},
-		{`our uuid but also a group`, rd(`okta`, &Assignment{UUIDs: []uuid.UUID{mine}, Group: `g`}), false},
+		// a pool is still something we cannot evaluate
+		{`assigned to a pool we cannot evaluate`, rd(`okta`, &Assignment{Pool: `g`}), false},
+		{`our uuid but also a pool`, rd(`okta`, &Assignment{UUIDs: []uuid.UUID{mine}, Pool: `g`}), false},
 	} {
 		if got := q.Matches(tc.rd); got != tc.want {
 			t.Errorf("%s: Matches = %v, want %v", tc.name, got, tc.want)
@@ -180,7 +180,7 @@ func TestAssignmentHelpers(t *testing.T) {
 	for _, a := range []*Assignment{
 		{UUIDs: []uuid.UUID{id}},
 		{Classes: []string{`edge`}},
-		{Group: `g`},
+		{Pool: `g`},
 	} {
 		if a.Empty() {
 			t.Errorf("%+v should not be empty", a)
@@ -199,7 +199,7 @@ func TestAssignmentHelpers(t *testing.T) {
 // one it is pinned to.
 func TestRunnerQueryMatchesSingleton(t *testing.T) {
 	mine, other := uuid.New(), uuid.New()
-	q := RunnerQuery{ID: mine, Class: `hosted`, Kinds: []string{`okta`}, Groups: []string{`eu`}}
+	q := RunnerQuery{ID: mine, Class: `hosted`, Kinds: []string{`okta`}, Pools: []string{`eu`}}
 	single := func(a *Assignment) RunnerDefinition {
 		return RunnerDefinition{Kind: `okta`, Name: `n`, Singleton: true, Assigned: a}
 	}
@@ -212,13 +212,13 @@ func TestRunnerQueryMatchesSingleton(t *testing.T) {
 		{`unassigned singleton reaches nobody`, single(nil), false},
 		{`empty assignment is still unpinned`, single(&Assignment{}), false},
 		{`a class alone is not a pin`, single(&Assignment{Classes: []string{`hosted`}}), false},
-		{`a group alone is not a pin`, single(&Assignment{Group: `eu`}), false},
+		{`a pool alone is not a pin`, single(&Assignment{Pool: `eu`}), false},
 		{`pinned to us`, single(&Assignment{UUIDs: []uuid.UUID{mine}}), true},
 		{`pinned to someone else`, single(&Assignment{UUIDs: []uuid.UUID{other}}), false},
 		{`pinned to two is not a singleton pin`, single(&Assignment{UUIDs: []uuid.UUID{mine, other}}), false},
 		{`pinned to us, class still filters`, single(&Assignment{UUIDs: []uuid.UUID{mine}, Classes: []string{`edge`}}), false},
-		{`pinned to us, group still filters`, single(&Assignment{UUIDs: []uuid.UUID{mine}, Group: `us`}), false},
-		{`pinned to us and every filter passes`, single(&Assignment{UUIDs: []uuid.UUID{mine}, Classes: []string{`hosted`}, Group: `eu`}), true},
+		{`pinned to us, pool still filters`, single(&Assignment{UUIDs: []uuid.UUID{mine}, Pool: `us`}), false},
+		{`pinned to us and every filter passes`, single(&Assignment{UUIDs: []uuid.UUID{mine}, Classes: []string{`hosted`}, Pool: `eu`}), true},
 		{`pinned to us but a kind we cannot run`, RunnerDefinition{Kind: `wiz`, Name: `n`, Singleton: true,
 			Assigned: &Assignment{UUIDs: []uuid.UUID{mine}}}, false},
 	} {

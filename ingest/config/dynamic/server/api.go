@@ -36,10 +36,10 @@ type API struct {
 	// reaches storage without NewAPI demanding sixteen methods from a caller that only
 	// wants to serve ingesters.  Resolved once here rather than asserted on every call.
 	full Store
-	// groups answers what groups an ingester is in, see WithGroupMembership.  Nil means
-	// nobody is in any group.
-	groups func(uuid.UUID) ([]string, error)
-	lgr    *log.Logger
+	// pools answers what pools an ingester is in, see WithPoolMembership.  Nil means
+	// nobody is in any pool.
+	pools func(uuid.UUID) ([]string, error)
+	lgr   *log.Logger
 
 	mtx       sync.RWMutex
 	ingesters map[uuid.UUID]*rpc.Session
@@ -49,19 +49,19 @@ type API struct {
 // one of these rather than growing NewAPI another parameter that most callers pass nil to.
 type Option func(*API)
 
-// WithGroupMembership teaches the API what groups an ingester belongs to, which is what
-// lets a configuration be pinned to a group.  fn is asked about the authenticated
+// WithPoolMembership teaches the API what pools an ingester belongs to, which is what
+// lets a configuration be pinned to a pool.  fn is asked about the authenticated
 // ingester's UUID and nothing else.
 //
-// Without it no ingester is in any group, so a runner pinned to one reaches nobody rather
+// Without it no ingester is in any pool, so a runner pinned to one reaches nobody rather
 // than everybody.  That is the safe direction, and it is what the test server does: it has
 // no membership data to answer from.
 //
-// Membership is never taken off the wire.  An ingester that could name its own groups in a
-// poll body would be claiming every configuration pinned to any group it cared to name,
+// Membership is never taken off the wire.  An ingester that could name its own pools in a
+// poll body would be claiming every configuration pinned to any pool it cared to name,
 // which is why listRunners discards what the body said and asks this instead.
-func WithGroupMembership(fn func(uuid.UUID) ([]string, error)) Option {
-	return func(a *API) { a.groups = fn }
+func WithPoolMembership(fn func(uuid.UUID) ([]string, error)) Option {
+	return func(a *API) { a.pools = fn }
 }
 
 // NewAPI builds the server half.  It takes only ProtocolStore: serving ingesters needs
@@ -86,13 +86,13 @@ func NewAPI(store ProtocolStore, lgr *log.Logger, opts ...Option) *API {
 	return a
 }
 
-// groupsOf is the groups the server says an ingester belongs to.
-func (a *API) groupsOf(id uuid.UUID) (groups []string, err error) {
-	if a.groups == nil || id == uuid.Nil() {
+// poolsOf is the pools the server says an ingester belongs to.
+func (a *API) poolsOf(id uuid.UUID) (pools []string, err error) {
+	if a.pools == nil || id == uuid.Nil() {
 		return nil, nil
 	}
-	if groups, err = a.groups(id); err != nil {
-		return nil, fmt.Errorf("failed to read the groups of %v %w", id, err)
+	if pools, err = a.pools(id); err != nil {
+		return nil, fmt.Errorf("failed to read the pools of %v %w", id, err)
 	}
 	return
 }
@@ -306,13 +306,13 @@ func (a *API) listRunners(ctx context.Context, params json.RawMessage) (any, err
 	// SingletonKinds is kept from the body, it can only ever narrow what this ingester
 	// is handed, and the kinds its registrations declare singletons are added to it
 	q.SingletonKinds = append(q.SingletonKinds, singletonKinds(kinds)...)
-	// groups are the same story and are overwritten rather than defaulted, so a body that
-	// named some does not keep them, see WithGroupMembership
-	groups, err := a.groupsOf(q.ID)
+	// pools are the same story and are overwritten rather than defaulted, so a body that
+	// named some does not keep them, see WithPoolMembership
+	pools, err := a.poolsOf(q.ID)
 	if err != nil {
 		return nil, err
 	}
-	q.Groups = groups
+	q.Pools = pools
 	all, err := a.store.Runners()
 	if err != nil {
 		return nil, err
@@ -473,14 +473,14 @@ func (a *API) targeted(s *rpc.Session, rd dynamic.RunnerDefinition) pushAction {
 		a.lgr.Error("failed to read an ingester's kinds", log.KV("id", s.ID()), log.KVErr(err))
 		return pushSkip // we cannot show it is meant for them, so do not send it
 	}
-	groups, err := a.groupsOf(s.ID())
+	pools, err := a.poolsOf(s.ID())
 	if err != nil {
-		a.lgr.Error("failed to read an ingester's groups", log.KV("id", s.ID()), log.KVErr(err))
+		a.lgr.Error("failed to read an ingester's pools", log.KV("id", s.ID()), log.KVErr(err))
 		// we cannot show it is meant for them, so do not send it, but a refresh is
 		// harmless and lets the poll decide
-		groups = nil
+		pools = nil
 	}
-	q := dynamic.RunnerQuery{ID: s.ID(), Class: s.Class(), Groups: groups, SingletonKinds: singletonKinds(kinds)}
+	q := dynamic.RunnerQuery{ID: s.ID(), Class: s.Class(), Pools: pools, SingletonKinds: singletonKinds(kinds)}
 	for _, k := range kinds {
 		q.Kinds = append(q.Kinds, k.Kind)
 	}
