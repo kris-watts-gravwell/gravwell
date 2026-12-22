@@ -160,14 +160,14 @@ func (dcm *DynamicConfigManager) dial(endpoint string) (*rpc.Session, error) {
 	ctx, cf := context.WithTimeout(dcm.ctx, callTimeout)
 	defer cf()
 	return rpc.Dial(ctx, rpc.ClientConfig{
-		Webserver: endpoint,
-		Path:      client.INGESTERS_CONTROL_URL,
-		Token:     dcm.Auth_Token,
-		Class:     dcm.Class,
-		ID:        dcm.guid,
-		Logger:    dcm.lgr,
-		Handlers:  dcm.handlers,
-		TLSConfig: dcm.tlsConfig(),
+		Webserver:  endpoint,
+		Path:       client.INGESTERS_CONTROL_URL,
+		Credential: dcm.Credential(),
+		Class:      dcm.Class,
+		ID:         dcm.guid,
+		Logger:     dcm.lgr,
+		Handlers:   dcm.handlers,
+		TLSConfig:  dcm.tlsConfig(),
 	})
 }
 

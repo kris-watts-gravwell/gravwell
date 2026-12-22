@@ -231,7 +231,6 @@ func TestEnumsMatchTheCodeTheyDescribe(t *testing.T) {
 	want := map[string]map[string][]string{
 		`Mimecast`: {`Api`: mimecastApis()},
 		`MSGraph`:  {`Content-Type`: {`alerts`, `secureScores`, `controlProfiles`}},
-		`SQS`:      {`Credentials-Type`: {`static`, `environment`, `ec2role`}},
 	}
 	kinds, err := Kinds()
 	if err != nil {
@@ -301,55 +300,30 @@ func diffSets(want, got []string) (missing, extra []string) {
 	return
 }
 
-// TestSQSCredentialsAreConditionallyRequired is the bug this closes.
+// TestSQSCredentialsAreRequiredRemotely pins what the SQS prototype tells a webserver.
 //
-// AKID and Secret are needed for static credentials and meaningless for the other two
-// modes.  Marked always required they would block role based auth; marked optional, which
-// is what they were, an operator can save a static configuration with no key in it and
-// only find out when the ingester refuses it.
-func TestSQSCredentialsAreConditionallyRequired(t *testing.T) {
+// Credentials-Type is local, see sqs.Config: environment and ec2role use the AWS identity
+// of the ingester's own host, so a remote configuration can only use static credentials.
+// AKID and Secret are therefore always required of one, and the choice of credentials is
+// not offered at all.
+func TestSQSCredentialsAreRequiredRemotely(t *testing.T) {
 	rd, err := dynamic.MapRunnerDefinition(`SQS`, `probe`, sqs.Config{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := findVarByName(rd, `Credentials-Type`); ok {
+		t.Error("Credentials-Type is offered to the webserver, it selects the host's own AWS identity")
 	}
 	for _, name := range []string{`AKID`, `Secret`} {
 		v, ok := findVarByName(rd, name)
 		if !ok {
 			t.Fatalf("no %s variable", name)
 		}
-		if v.Required {
-			t.Errorf("%s is marked always required, which blocks environment and ec2role credentials", name)
+		if !v.Required {
+			t.Errorf("%s is not required, a remote configuration can only use static credentials", name)
 		}
-		if v.RequiredWhen == nil {
-			t.Fatalf("%s carries no condition, so a static config with no credentials still saves", name)
-		}
-		if v.RequiredWhen.Field != `Credentials-Type` {
-			t.Errorf("%s depends on %q", name, v.RequiredWhen.Field)
-		}
-	}
-
-	set := func(mode any) dynamic.RunnerDefinition {
-		out := rd
-		out.Variables = append([]dynamic.Variable(nil), rd.Variables...)
-		for i := range out.Variables {
-			if out.Variables[i].Name == `Credentials-Type` {
-				out.Variables[i].Value = mode
-			}
-		}
-		return out
-	}
-	akid, _ := findVarByName(rd, `AKID`)
-	for _, tc := range []struct {
-		mode any
-		want bool
-	}{
-		{`static`, true},
-		{nil, true}, // unset means static
-		{`environment`, false},
-		{`ec2role`, false},
-	} {
-		if got := set(tc.mode).RequiredNow(akid); got != tc.want {
-			t.Errorf("Credentials-Type=%v: AKID required = %v, want %v", tc.mode, got, tc.want)
+		if v.RequiredWhen != nil {
+			t.Errorf("%s still depends on %q, which is no longer offered", name, v.RequiredWhen.Field)
 		}
 	}
 }

@@ -47,11 +47,16 @@ type Session struct {
 	id     uuid.UUID
 	class  string
 	remote string
-	seq    uint64 // creation order, see NewerThan
+
+	// credential is the ID of the credential the peer proved it holds, and fingerprint
+	// the fingerprint of the certificate it proved it with.  See Credential.
+	credential  uuid.UUID
+	fingerprint string
+	seq         uint64 // creation order, see NewerThan
 
 	idleTimeout time.Duration
 
-	// keys authenticate every frame, see the package documentation.  sendSeq is guarded
+	// keys seal every frame, see the package documentation.  sendSeq is guarded
 	// by wlock and recvSeq is touched only by the read loop.
 	keys    sessionKeys
 	sendSeq uint64
@@ -147,12 +152,24 @@ func SessionFrom(ctx context.Context) (s *Session, ok bool) {
 	return
 }
 
-// ID is the UUID the peer authenticated with.  On a client session this is the identity
-// it presented, on a server session it is the identity the handshake bound.
+// ID is the UUID the peer stated in the handshake.  It is covered by the peer's signature,
+// so it cannot change during a session, but it is a statement by a holder of the
+// credential and not something the credential proves, see Credential.
 func (s *Session) ID() uuid.UUID { return s.id }
 
-// Class is the free form class the peer authenticated with.
+// Class is the free form class the peer stated in the handshake, on the same terms as ID.
 func (s *Session) Class() string { return s.class }
+
+// Credential is the ID of the credential the peer proved it holds, which is the one thing
+// about a client a server can rely on.  ID and Class are what a holder of that credential
+// said it was: every ingester sharing a credential can state any of them, so what a
+// session is allowed to see has to be decided by this and not by those.
+func (s *Session) Credential() uuid.UUID { return s.credential }
+
+// Fingerprint is the fingerprint of the certificate the peer authenticated with.  A
+// credential that is regenerated keeps its ID and changes this, which is how a server
+// tells a session on the old file from one on the new.
+func (s *Session) Fingerprint() string { return s.fingerprint }
 
 // RemoteAddr is the peer address, for logging.
 func (s *Session) RemoteAddr() string { return s.remote }

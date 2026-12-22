@@ -9,8 +9,9 @@
 package rpc
 
 import (
+	"bytes"
 	"context"
-	"encoding/base64"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,9 +23,9 @@ import (
 	"time"
 
 	"uuid"
-)
 
-const testToken = `d0a1ec1f9f2d4a3e8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a`
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/identity"
+)
 
 type echoArgs struct {
 	Value string
@@ -38,21 +39,31 @@ type testHarness struct {
 
 func newHarness(t *testing.T, srvMux *Mux) *testHarness {
 	t.Helper()
+	return newHarnessWith(t, ServerConfig{Handlers: srvMux})
+}
+
+// newHarnessWith is newHarness for a test that has something to say about the server's
+// configuration.  The identity defaults to testIdentity, and the throttle and the session
+// callback are the harness's own whatever is passed.
+func newHarnessWith(t *testing.T, cfg ServerConfig) *testHarness {
+	t.Helper()
 	h := &testHarness{sessions: make(chan *Session, 8)}
-	s, err := NewServer(ServerConfig{
-		Token:    testToken,
-		Handlers: srvMux,
-		// the throttle is exercised by its own tests, everything else here reconnects
-		// from 127.0.0.1 far faster than a real client ever would
-		AuthRateWindow: -1,
-		OnSession: func(sess *Session) {
-			select {
-			case h.sessions <- sess:
-			default:
-			}
-		},
-		HandshakeTimeout: 5 * time.Second,
-	})
+	if cfg.Identity == nil {
+		cfg.Identity = testIdentity
+	}
+	// the throttle is exercised by its own tests, everything else here reconnects
+	// from 127.0.0.1 far faster than a real client ever would
+	cfg.AuthRateWindow = -1
+	cfg.OnSession = func(sess *Session) {
+		select {
+		case h.sessions <- sess:
+		default:
+		}
+	}
+	if cfg.HandshakeTimeout == 0 {
+		cfg.HandshakeTimeout = 5 * time.Second
+	}
+	s, err := NewServer(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,13 +72,37 @@ func newHarness(t *testing.T, srvMux *Mux) *testHarness {
 	return h
 }
 
+// accepted is the next session the server surfaced.
+func (h *testHarness) accepted(t *testing.T) *Session {
+	t.Helper()
+	select {
+	case s := <-h.sessions:
+		return s
+	case <-time.After(5 * time.Second):
+		t.Fatal(`the server never surfaced a session`)
+	}
+	return nil
+}
+
+// noneAccepted fails the test if the server surfaced a session.  It is only meaningful
+// once the server has given its verdict, which every caller has in hand: the callback
+// runs after the acceptance is sent, so it is given a moment to arrive.
+func (h *testHarness) noneAccepted(t *testing.T) {
+	t.Helper()
+	select {
+	case s := <-h.sessions:
+		t.Errorf("the server accepted a session for credential %v, ID %v, class %q", s.Credential(), s.ID(), s.Class())
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
 func (h *testHarness) dial(t *testing.T, cfg ClientConfig) (*Session, error) {
 	t.Helper()
 	if cfg.Webserver == `` {
 		cfg.Webserver = h.srv.URL
 	}
-	if cfg.Token == `` {
-		cfg.Token = testToken
+	if cfg.Credential == nil {
+		cfg.Credential = testCredential
 	}
 	cfg.PingInterval = -1 // no keepalive unless a test wants one
 	ctx, cf := context.WithTimeout(context.Background(), 10*time.Second)
@@ -102,9 +137,14 @@ func echoMux(t *testing.T) *Mux {
 	return m
 }
 
-// TestAuthRoundTrip is the happy path: dial, authenticate, call.
+// TestAuthRoundTrip is the happy path: dial, authenticate, call.  The test server is
+// plain HTTP, so this is also the whole of it working over ws:// with no TLS under it,
+// which is the case the handshake's own encryption exists for.
 func TestAuthRoundTrip(t *testing.T) {
 	h := newHarness(t, echoMux(t))
+	if !strings.HasPrefix(h.srv.URL, `http://`) {
+		t.Fatalf("the test server is at %s, this is meant to run without TLS", h.srv.URL)
+	}
 	id := uuid.New()
 	sess, err := h.dial(t, ClientConfig{ID: id, Class: `edge`})
 	if err != nil {
@@ -120,98 +160,177 @@ func TestAuthRoundTrip(t *testing.T) {
 		t.Errorf("echo returned %q", reply.Value)
 	}
 
-	// the identity the client presented is bound into the handshake, so the server ends
-	// up holding the authenticated identity rather than an asserted one
-	select {
-	case ss := <-h.sessions:
-		if ss.ID() != id {
-			t.Errorf("server session ID = %v, want %v", ss.ID(), id)
-		}
-		if ss.Class() != `edge` {
-			t.Errorf("server session Class = %q, want edge", ss.Class())
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal(`the server never surfaced the session`)
+	// what the client stated is covered by its signature, so the server ends up holding
+	// exactly what was stated, and next to it the credential that was proven
+	ss := h.accepted(t)
+	if ss.ID() != id {
+		t.Errorf("server session ID = %v, want %v", ss.ID(), id)
+	}
+	if ss.Class() != `edge` {
+		t.Errorf("server session Class = %q, want edge", ss.Class())
+	}
+	if want := credentialID(t, testCredential); ss.Credential() != want {
+		t.Errorf("server session Credential = %v, want %v", ss.Credential(), want)
+	}
+	// and in the other direction over the same session
+	if err = ss.Ping(context.Background()); err != nil {
+		t.Errorf("server to client ping: %v", err)
 	}
 }
 
-// TestTokenNeverTransmitted is the whole point of the design.  Every byte either end
-// writes during a full handshake is captured and searched for the token.
-func TestTokenNeverTransmitted(t *testing.T) {
-	// a token made of a distinctive byte pattern so it cannot hide in the noise
-	token := `SUPERSECRETTOKENVALUE0123456789abcdefABCDEF`
-	ts, rec := newRecordingServer(t, ServerConfig{Token: token, Handlers: echoMux(t)})
+// TestNothingPrivateOnTheWire is what TestTokenNeverTransmitted was for the shared token.
+// There is no shared secret to leak any more, so the property is the one the new
+// handshake promises instead: over a connection with no TLS, nothing the client holds and
+// nothing that says which ingester it is can be read by whoever is watching.  Every byte
+// either end writes during a handshake and a call is captured and searched.
+//
+// The server's certificate is sent in the clear, deliberately: the client has to check it
+// before it says anything.  It doubles as the control here, a certificate that did cross
+// the wire has to be found by the same search that says the client's did not.
+func TestNothingPrivateOnTheWire(t *testing.T) {
+	// values made of distinctive patterns so they cannot hide in the noise
+	const (
+		class  = `CANARY-CLASS-THAT-SAYS-WHAT-THIS-INGESTER-IS`
+		canary = `CANARY-PAYLOAD-OF-AN-RPC-CALL-AND-ITS-ANSWER`
+	)
+	cred := newCredential(t)
+	id := uuid.New()
+	ts, rec := newRecordingServer(t, ServerConfig{Identity: testIdentity, Handlers: echoMux(t)})
 
 	sess, err := Dial(context.Background(), ClientConfig{
 		Webserver:    ts.URL,
-		Token:        token,
-		ID:           uuid.New(),
-		Class:        `edge`,
+		Credential:   cred,
+		ID:           id,
+		Class:        class,
 		PingInterval: -1,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = sess.Ping(context.Background()); err != nil {
+	var reply echoArgs
+	if err = sess.Call(context.Background(), `echo`, echoArgs{Value: canary}, &reply); err != nil {
 		t.Fatal(err)
+	} else if reply.Value != canary {
+		t.Fatalf("echo returned %q, the canary never made the round trip", reply.Value)
 	}
 	sess.Close()
 
-	// decoded and unmasked, this is what each peer actually got to see
+	// decoded and unmasked, this is what each peer actually got to see, and with it
+	// everything that can be decoded out of that without a key
+	payloads := rec.Payloads()
 	got := rec.Joined()
 	if got == `` {
 		t.Fatal(`captured no traffic, the test proves nothing`)
 	}
 	// the capture really does contain the handshake, otherwise the search below is
 	// looking at nothing
-	if !strings.Contains(got, `Proof`) || !strings.Contains(got, `Nonce`) {
-		t.Fatalf("the capture does not look like a handshake: %q", got)
-	}
-	for _, probe := range []string{token, strings.ToLower(token), strings.ToUpper(token)} {
-		if strings.Contains(got, probe) {
-			t.Errorf("the shared token appeared on the wire: %q", got)
+	for _, field := range []string{`Nonce`, `Share`, `Certificate`, `Signature`, `Sealed`} {
+		if !strings.Contains(got, field) {
+			t.Fatalf("the capture does not look like a handshake, it has no %s: %q", field, got)
 		}
 	}
-	// and not hidden in an encoding either, the proofs are base64 in the JSON so a
-	// base64 of the token would not stand out to the check above
-	for _, probe := range []string{
-		base64.StdEncoding.EncodeToString([]byte(token)),
-		base64.RawURLEncoding.EncodeToString([]byte(token)),
-		hex.EncodeToString([]byte(token)),
+	views := wireViews(payloads...)
+	if !inViews(views, testIdentity.Certificate.Raw) {
+		t.Fatal(`the server's certificate was not found in the capture, the search cannot see a certificate that was sent`)
+	}
+
+	key, err := x509.MarshalPKCS8PrivateKey(cred.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := cred.PEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := cred.Key.Bytes()
+	for _, tc := range []struct {
+		name  string
+		probe []byte
+	}{
+		{`the client's private key`, key},
+		{`the client's private key seed`, seed},
+		{`the client's private key seed in hex`, []byte(hex.EncodeToString(seed))},
+		{`the client's credential file`, file},
+		{`the client's certificate`, cred.Certificate.Raw},
+		{`the client's certificate fingerprint`, []byte(cred.Fingerprint())},
+		{`the client's public key`, cred.Key.PublicKey().Bytes()},
+		{`the credential ID`, []byte(credentialID(t, cred).String())},
+		{`the UUID the client stated`, []byte(id.String())},
+		{`the UUID the client stated, as bytes`, id[:]},
+		{`the class the client stated`, []byte(class)},
+		{`the class the client stated, lowercased`, []byte(strings.ToLower(class))},
+		{`the payload of a call`, []byte(canary)},
 	} {
-		if strings.Contains(got, probe) {
-			t.Errorf("an encoding of the shared token appeared on the wire")
+		if len(tc.probe) == 0 {
+			t.Fatalf("%s: nothing to search for", tc.name)
+		}
+		if inViews(views, tc.probe) {
+			t.Errorf("%s was readable on the wire", tc.name)
+		}
+	}
+	// the server's key has no more business on the wire than the client's
+	if inViews(views, testIdentity.Key.Bytes()) {
+		t.Error(`the server's private key seed was readable on the wire`)
+	}
+
+	// frames after the handshake are sealed, so not even the shape of a call shows
+	for _, field := range []string{`"Method"`, `"Params"`, `"Result"`, `"Value"`} {
+		if bytes.Contains([]byte(got), []byte(field)) {
+			t.Errorf("%s was readable on the wire, session frames are not encrypted", field)
 		}
 	}
 }
 
-// TestWrongTokenRejected covers a client that does not hold the secret.
+// TestForeignCredentialRejected is what TestWrongTokenRejected was: a client that does not
+// belong is refused.  Belonging is now a matter of which authority issued what.
 //
-// Note what this does and does not prove.  The real client checks the server's proof
-// first, so with a wrong token it hangs up before the server ever looks at anything, and
-// a server that accepted every proof would still pass here.  The server's own
-// verification is covered by TestServerRejectsBadClientProof, which drives it with a
-// client that does not play along.
-func TestWrongTokenRejected(t *testing.T) {
+// Note what each case does and does not prove.  The real client checks the server first,
+// so a client whose credential file names another authority hangs up before the server
+// ever looks at anything, and a server that accepted everything would still pass those
+// cases.  The cases where the client trusts this server and the server has to do the
+// refusing say so, and the server's verification is covered properly, step by step, by
+// TestServerRejectsBadClientIdentity, which drives it with a client that does not play
+// along.
+func TestForeignCredentialRejected(t *testing.T) {
 	h := newHarness(t, nil)
+	other := newForeign(t)
 	for _, tc := range []struct {
-		name  string
-		token string
+		name string
+		cred *identity.Credential
 	}{
-		{`wrong token`, `not-the-right-token`},
-		{`token off by one byte`, testToken[:len(testToken)-1] + `b`},
-		{`prefix of the token`, testToken[:len(testToken)-1]},
-		{`token with trailing space`, testToken + ` `},
+		// refused by the client: this server is not one of its authority's
+		{`a credential from another authority`, other.credential},
+		{`our credential with another authority's certificate to trust`, &identity.Credential{
+			Key: testCredential.Key, Certificate: testCredential.Certificate, Roots: other.credential.Roots,
+		}},
+		// refused by the server: the client trusts it, and holds nothing it issued
+		{`another authority's credential that trusts this server`, &identity.Credential{
+			Key: other.credential.Key, Certificate: other.credential.Certificate, Roots: testCredential.Roots,
+		}},
+		{`a webserver certificate from another authority`, &identity.Credential{
+			Key: other.identity.Key, Certificate: other.identity.Certificate, Roots: testCredential.Roots,
+		}},
+		{`this authority's webserver certificate used as a credential`, newServerIdentity(t)},
 	} {
-		// an empty token never reaches the wire, Dial refuses it, that is covered by
-		// TestServerConfig
-		sess, err := h.dial(t, ClientConfig{Token: tc.token, ID: uuid.New()})
+		// a credential that is missing or broken never reaches the wire, Dial refuses
+		// it, that is covered by TestServerConfig
+		sess, err := h.dial(t, ClientConfig{Credential: tc.cred, ID: uuid.New()})
 		if err == nil {
 			sess.Close()
-			t.Errorf("%s: a client with the wrong token authenticated", tc.name)
+			t.Errorf("%s: authenticated", tc.name)
 		} else if !errors.Is(err, ErrAuthFailed) {
 			t.Errorf("%s: got %v, want ErrAuthFailed", tc.name, err)
 		}
+	}
+	h.noneAccepted(t)
+	// the control: the harness does accept a client that belongs, with or without a
+	// credential of its own issue
+	for _, cred := range []*identity.Credential{testCredential, newCredential(t)} {
+		sess, err := h.dial(t, ClientConfig{Credential: cred, ID: uuid.New()})
+		if err != nil {
+			t.Fatalf("a client holding a credential from the test authority was refused: %v", err)
+		}
+		sess.Close()
 	}
 }
 
@@ -232,44 +351,6 @@ func TestNoncesAreFresh(t *testing.T) {
 			t.Fatal(`a nonce repeated`)
 		}
 		seen[k] = true
-	}
-}
-
-// TestProofBinding checks that a proof is good for exactly one direction of one handshake
-// by one identity, which is what stops reflection and identity swapping.
-func TestProofBinding(t *testing.T) {
-	cn, _ := newNonce()
-	sn, _ := newNonce()
-	id := uuid.New()
-	base := proof(testToken, clientProofLabel, cn, sn, id, `edge`)
-
-	other, _ := newNonce()
-	for _, tc := range []struct {
-		name string
-		got  []byte
-	}{
-		{`other direction`, proof(testToken, serverProofLabel, cn, sn, id, `edge`)},
-		{`other client nonce`, proof(testToken, clientProofLabel, other, sn, id, `edge`)},
-		{`other server nonce`, proof(testToken, clientProofLabel, cn, other, id, `edge`)},
-		{`other identity`, proof(testToken, clientProofLabel, cn, sn, uuid.New(), `edge`)},
-		{`other class`, proof(testToken, clientProofLabel, cn, sn, id, `core`)},
-		{`other token`, proof(testToken+`x`, clientProofLabel, cn, sn, id, `edge`)},
-	} {
-		if string(tc.got) == string(base) {
-			t.Errorf("%s produced the same proof, it is not bound", tc.name)
-		}
-	}
-	// and it is stable for the same inputs, otherwise nothing would ever authenticate
-	if string(proof(testToken, clientProofLabel, cn, sn, id, `edge`)) != string(base) {
-		t.Error(`the same inputs produced a different proof`)
-	}
-	// length prefixing: two handshakes that differ only in where a boundary falls must
-	// not hash the same bytes.  Without the prefixes these two would be identical.
-	shifted, _ := newNonce()
-	a := proof(testToken, clientProofLabel, cn, shifted, id, `ab`)
-	b := proof(testToken, clientProofLabel, cn, shifted, id, `a`)
-	if string(a) == string(b) {
-		t.Error(`fields are not unambiguously separated`)
 	}
 }
 
@@ -342,12 +423,7 @@ func TestBidirectional(t *testing.T) {
 	}
 	defer sess.Close()
 
-	var srvSess *Session
-	select {
-	case srvSess = <-h.sessions:
-	case <-time.After(5 * time.Second):
-		t.Fatal(`no server session`)
-	}
+	srvSess := h.accepted(t)
 
 	var reply echoArgs
 	if err = srvSess.Call(context.Background(), `applyConfig`, echoArgs{Value: `new config`}, &reply); err != nil {
@@ -439,16 +515,66 @@ func TestSessionClose(t *testing.T) {
 	}
 }
 
-// TestServerConfig covers the configuration guards.
+// TestServerConfig covers the configuration guards.  Both ends refuse to start with a
+// credential that could not work rather than finding out at the first connection.
 func TestServerConfig(t *testing.T) {
-	if _, err := NewServer(ServerConfig{}); !errors.Is(err, ErrEmptyToken) {
-		t.Errorf("a server with no token should be refused, got %v", err)
+	other := newForeign(t)
+	spare := newCredential(t)
+	for _, tc := range []struct {
+		name string
+		id   *identity.Credential
+	}{
+		{`no identity`, nil},
+		{`an empty identity`, &identity.Credential{}},
+		// a credential proves a client, a server that presented one would be refused
+		// by every client it ever met
+		{`a client credential`, testCredential},
+		{`no private key`, &identity.Credential{Certificate: testIdentity.Certificate, Roots: testIdentity.Roots}},
+		{`no certificate`, &identity.Credential{Key: testIdentity.Key, Roots: testIdentity.Roots}},
+		{`no authority`, &identity.Credential{Key: testIdentity.Key, Certificate: testIdentity.Certificate}},
+		{`a key that is not the certificate's`, &identity.Credential{Key: spare.Key, Certificate: testIdentity.Certificate, Roots: testIdentity.Roots}},
+		// the Roots are what clients are checked against, an identity that does not
+		// chain to them belongs to some other deployment
+		{`a certificate its own authority did not issue`, &identity.Credential{Key: testIdentity.Key, Certificate: testIdentity.Certificate, Roots: other.identity.Roots}},
+	} {
+		if s, err := NewServer(ServerConfig{Identity: tc.id}); !errors.Is(err, ErrNoIdentity) {
+			t.Errorf("a server with %s should be refused, got %v", tc.name, err)
+		} else if s != nil {
+			t.Errorf("a server with %s was refused and returned anyway", tc.name)
+		}
 	}
-	if _, err := NewServer(ServerConfig{Token: testToken}); err != nil {
+	if _, err := NewServer(ServerConfig{Identity: testIdentity}); err != nil {
 		t.Error(err)
 	}
-	if _, err := Dial(context.Background(), ClientConfig{Webserver: `http://127.0.0.1:1`}); !errors.Is(err, ErrEmptyToken) {
-		t.Errorf("a client with no token should be refused, got %v", err)
+	if _, err := NewServer(ServerConfig{Identity: other.identity}); err != nil {
+		t.Errorf("another authority's webserver is a perfectly good server of its own: %v", err)
+	}
+
+	// port 1 answers nothing, a dial that got as far as trying it would fail some other way
+	for _, tc := range []struct {
+		name string
+		cred *identity.Credential
+	}{
+		{`no credential`, nil},
+		{`an empty credential`, &identity.Credential{}},
+		{`no private key`, &identity.Credential{Certificate: testCredential.Certificate, Roots: testCredential.Roots}},
+		{`no certificate`, &identity.Credential{Key: testCredential.Key, Roots: testCredential.Roots}},
+		// with no authority certificate there would be nothing to check the server against
+		{`no authority`, &identity.Credential{Key: testCredential.Key, Certificate: testCredential.Certificate}},
+		{`a key that is not the certificate's`, &identity.Credential{Key: spare.Key, Certificate: testCredential.Certificate, Roots: testCredential.Roots}},
+	} {
+		if s, err := Dial(context.Background(), ClientConfig{Webserver: `http://127.0.0.1:1`, Credential: tc.cred}); !errors.Is(err, ErrNoCredential) {
+			t.Errorf("a client with %s should be refused, got %v", tc.name, err)
+		} else if s != nil {
+			t.Errorf("a client with %s was refused and returned a session anyway", tc.name)
+		}
+	}
+	// a class the server would refuse is refused here first, it is a configuration
+	// mistake and not something to find out from a failed handshake
+	if _, err := Dial(context.Background(), ClientConfig{
+		Webserver: `http://127.0.0.1:1`, Credential: testCredential, Class: strings.Repeat(`x`, maxClassLen+1),
+	}); err == nil || !strings.Contains(err.Error(), `class`) {
+		t.Errorf("a client with an overlong class should be refused for it, got %v", err)
 	}
 }
 
@@ -526,13 +652,8 @@ func TestPingAlwaysAnswered(t *testing.T) {
 		}
 	}
 	// and in the other direction
-	select {
-	case srvSess := <-h.sessions:
-		if err = srvSess.Ping(context.Background()); err != nil {
-			t.Errorf("server to client ping: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal(`no server session`)
+	if err = h.accepted(t).Ping(context.Background()); err != nil {
+		t.Errorf("server to client ping: %v", err)
 	}
 }
 
@@ -541,7 +662,7 @@ func TestPingAlwaysAnswered(t *testing.T) {
 // method and the server's read deadline.
 func TestIdleTimeoutAndKeepalive(t *testing.T) {
 	srv, err := NewServer(ServerConfig{
-		Token:          testToken,
+		Identity:       testIdentity,
 		IdleTimeout:    300 * time.Millisecond,
 		AuthRateWindow: -1,
 	})
@@ -554,7 +675,7 @@ func TestIdleTimeoutAndKeepalive(t *testing.T) {
 	// a client that keeps pinging well inside the idle timeout stays connected
 	live, err := Dial(context.Background(), ClientConfig{
 		Webserver:    ts.URL,
-		Token:        testToken,
+		Credential:   testCredential,
 		ID:           uuid.New(),
 		PingInterval: 40 * time.Millisecond,
 	})
@@ -581,7 +702,7 @@ func TestIdleTimeoutAndKeepalive(t *testing.T) {
 	// a client that says nothing is dropped by the server
 	quiet, err := Dial(context.Background(), ClientConfig{
 		Webserver:    ts.URL,
-		Token:        testToken,
+		Credential:   testCredential,
 		ID:           uuid.New(),
 		PingInterval: -1, // no keepalive
 	})

@@ -27,7 +27,7 @@ func registerAndLeave(t *testing.T, h *harness, class string) uuid.UUID {
 		t.Fatal(err)
 	}
 	waitFor(t, `the registration to reach the server`, func() bool {
-		k, err := h.store.IngesterKinds(id)
+		k, err := h.store.IngesterKinds(h.key(id))
 		return err == nil && len(k) == 1
 	})
 	m.Close()
@@ -50,7 +50,7 @@ func TestRegistrationsServeWhileNothingIsConnected(t *testing.T) {
 
 	// a runner created with nothing connected at all
 	runner := uuid.New()
-	if err := h.store.PutRunner(testerRunner(t, runner, `beat`, `1s`)); err != nil {
+	if err := h.store.PutRunner(h.bind(testerRunner(t, runner, `beat`, `1s`))); err != nil {
 		t.Fatal(err)
 	}
 
@@ -109,7 +109,7 @@ func TestAssignmentNarrowsTaskingWhileOffline(t *testing.T) {
 	runner := uuid.New()
 	rd := testerRunner(t, runner, `beat`, `1s`)
 	rd.Assigned = &dynamic.Assignment{Classes: []string{`edge`}}
-	if err := h.store.PutRunner(rd); err != nil {
+	if err := h.store.PutRunner(h.bind(rd)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -129,7 +129,7 @@ func TestAssignmentNarrowsTaskingWhileOffline(t *testing.T) {
 	orphan := uuid.New()
 	ord := testerRunner(t, orphan, `nowhere`, `1s`)
 	ord.Assigned = &dynamic.Assignment{Classes: []string{`does-not-exist`}}
-	if err := h.store.PutRunner(ord); err != nil {
+	if err := h.store.PutRunner(h.bind(ord)); err != nil {
 		t.Fatal(err)
 	}
 	_, body = h.get(t, `/ui/runners`)

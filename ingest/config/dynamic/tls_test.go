@@ -21,9 +21,12 @@ import (
 // TestInsecureSkipTLSVerifyParses reads the setting the way an ingester config does.
 func TestInsecureSkipTLSVerifyParses(t *testing.T) {
 	var tgt struct{ Dynamic Config }
-	ini := "[Dynamic]\n\tWebserver=https://10.0.0.1\n\tAuth-Token=token\n\tInsecure-Skip-TLS-Verify=true\n"
+	ini := "[Dynamic]\n\tWebserver=https://10.0.0.1\n\tCredential-File=/opt/gravwell/etc/credential.pem\n\tInsecure-Skip-TLS-Verify=true\n"
 	if err := gcfg.ReadStringInto(&tgt, ini); err != nil {
 		t.Fatal(err)
+	}
+	if tgt.Dynamic.Credential_File != `/opt/gravwell/etc/credential.pem` {
+		t.Fatalf("Credential-File was read as %q", tgt.Dynamic.Credential_File)
 	}
 	if !tgt.Dynamic.Insecure_Skip_TLS_Verify {
 		t.Fatal("Insecure-Skip-TLS-Verify=true did not set Insecure_Skip_TLS_Verify")

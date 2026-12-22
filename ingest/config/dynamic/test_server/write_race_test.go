@@ -18,6 +18,7 @@ import (
 
 	"github.com/gravwell/gravwell/v4/client"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/identity"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/rpc"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/server"
 )
@@ -36,13 +37,13 @@ func newGatedStore() *gatedStore {
 	return &gatedStore{Store: NewStore(), entered: make(chan struct{}), release: make(chan struct{}), finished: make(chan struct{})}
 }
 
-func (g *gatedStore) ReplaceKinds(id uuid.UUID, class string, kinds []dynamic.RunnerDefinition) error {
+func (g *gatedStore) ReplaceKinds(key server.IngesterKey, class string, kinds []dynamic.RunnerDefinition) error {
 	if g.armed.CompareAndSwap(true, false) {
 		close(g.entered)
 		<-g.release
 		defer close(g.finished)
 	}
-	return g.Store.ReplaceKinds(id, class, kinds)
+	return g.Store.ReplaceKinds(key, class, kinds)
 }
 
 // drain waits for the held write to be made, so a test looks at the store only after
@@ -58,9 +59,11 @@ func (g *gatedStore) drain(t *testing.T) {
 
 // raceRig is an API over a gatedStore, served the way the test server serves it.
 type raceRig struct {
-	store *gatedStore
-	api   *server.API
-	url   string
+	store  *gatedStore
+	api    *server.API
+	url    string
+	cred   *identity.Credential // the one every ingester here connects with
+	credID uuid.UUID            // and its ID, which every record here is filed under
 }
 
 func newRaceRig(t *testing.T) *raceRig {
@@ -71,20 +74,21 @@ func newRaceRig(t *testing.T) *raceRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rsrv, err := rpc.NewServer(rpc.ServerConfig{Token: testSecret, Handlers: mux, AuthRateWindow: -1, OnSession: api.OnSession})
+	auth := newRigAuth(t)
+	rsrv, err := rpc.NewServer(rpc.ServerConfig{Identity: auth.identity, Handlers: mux, AuthRateWindow: -1, OnSession: api.OnSession})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(rsrv)
 	t.Cleanup(ts.Close)
-	return &raceRig{store: store, api: api, url: ts.URL}
+	return &raceRig{store: store, api: api, url: ts.URL, cred: auth.cred, credID: auth.credID}
 }
 
 func (r *raceRig) dial(t *testing.T, id uuid.UUID, class string) *rpc.Session {
 	t.Helper()
 	ctx, cf := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cf()
-	s, err := rpc.Dial(ctx, rpc.ClientConfig{Webserver: r.url, Path: client.INGESTERS_CONTROL_URL, Token: testSecret, ID: id, Class: class, PingInterval: -1})
+	s, err := rpc.Dial(ctx, rpc.ClientConfig{Webserver: r.url, Path: client.INGESTERS_CONTROL_URL, Credential: r.cred, ID: id, Class: class, PingInterval: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +104,7 @@ func register(s *rpc.Session, kind string) error {
 
 func (r *raceRig) kindsOf(t *testing.T, id uuid.UUID) (names []string) {
 	t.Helper()
-	kinds, err := r.store.IngesterKinds(id)
+	kinds, err := r.store.IngesterKinds(server.IngesterKey{UUID: id, Credential: r.credID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,5 +217,67 @@ func TestSupersededRegistrationDoesNotOverwriteTheNewerOne(t *testing.T) {
 	r.store.drain(t)
 	if kinds := r.kindsOf(t, id); len(kinds) != 1 || kinds[0] != `Current` {
 		t.Fatalf("registered kinds %v, want only the newer session's [Current]", kinds)
+	}
+}
+
+// panicStore panics inside the next ReplaceKinds, the way a store with a bug in it would.
+type panicStore struct {
+	*Store
+	armed atomic.Bool
+}
+
+func (p *panicStore) ReplaceKinds(key server.IngesterKey, class string, kinds []dynamic.RunnerDefinition) error {
+	if p.armed.CompareAndSwap(true, false) {
+		panic("store bug")
+	}
+	return p.Store.ReplaceKinds(key, class, kinds)
+}
+
+// TestStorePanicDoesNotLockTheAPI has a store panic in the middle of a registration.  The
+// session recovers a handler's panic, so the caller only sees an error, but the lock the
+// handler held across the write has to be let go as well: left held, every later claim
+// and every forget waits on it forever and the API is dead until the process restarts.
+func TestStorePanicDoesNotLockTheAPI(t *testing.T) {
+	store := &panicStore{Store: NewStore()}
+	api := server.NewAPI(store, nil)
+	mux, err := api.Mux()
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := newRigAuth(t)
+	rsrv, err := rpc.NewServer(rpc.ServerConfig{Identity: auth.identity, Handlers: mux, AuthRateWindow: -1, OnSession: api.OnSession})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(rsrv)
+	t.Cleanup(ts.Close)
+	r := &raceRig{api: api, url: ts.URL, cred: auth.cred, credID: auth.credID}
+
+	s := r.dial(t, uuid.New(), `edge`)
+	store.armed.Store(true)
+	if err = register(s, testerKind); err == nil {
+		t.Fatal("the registration the store panicked on reported success")
+	}
+
+	// both of these take the lock for writing
+	done := make(chan error, 2)
+	go func() {
+		// nobody to forget, all that matters is that it gets the lock and answers
+		if err := api.ForgetIngester(uuid.New()); !errors.Is(err, server.ErrNotFound) {
+			done <- err
+			return
+		}
+		done <- nil
+	}()
+	go func() { done <- register(r.dial(t, uuid.New(), `edge`), testerKind) }()
+	for range 2 {
+		select {
+		case err = <-done:
+			if err != nil {
+				t.Errorf("after a store panic: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the API is locked after a store panic")
+		}
 	}
 }

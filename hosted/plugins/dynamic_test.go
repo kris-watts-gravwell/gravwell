@@ -46,7 +46,7 @@ type exampleHarness struct {
 type pluginCase struct {
 	kind    string
 	example string   // path to the plugin's example.conf, relative to this package
-	secrets []string // members tagged json:"-", zeroed before comparing
+	secrets []string // members MapConfig withholds, json:"-" or dynamic:"local", zeroed before comparing
 	// get pulls the named config out of a Configs, and reports the names present
 	get func(Configs) (name string, cfg any, ok bool)
 	// fresh returns an empty config of this plugin's type to read the generated INI into
@@ -92,7 +92,8 @@ func cases() []pluginCase {
 			},
 		},
 		{
-			kind: `SQS`, example: `sqs/example.conf`, secrets: []string{`Secret`},
+			// Credentials_Type is local and withheld the same way a secret is, see sqs.Config
+			kind: `SQS`, example: `sqs/example.conf`, secrets: []string{`Secret`, `Credentials_Type`},
 			get: func(c Configs) (string, any, bool) { return first(c.SQS) },
 			fresh: func() any {
 				return &struct{ SQS map[string]*sqs.Config }{}

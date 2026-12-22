@@ -72,14 +72,14 @@ func TestTesterBadIntervalReportsUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, `the Tester registration to reach the server`, func() bool {
-		kinds, err := h.store.IngesterKinds(ingester)
+		kinds, err := h.store.IngesterKinds(h.key(ingester))
 		return err == nil && len(kinds) == 1 && kinds[0].Kind == testerKind
 	})
 
 	runner := uuid.New()
 
 	// a runner that works, so that there is something to protect when it later breaks
-	if err := h.store.PutRunner(testerRunner(t, runner, `beat`, `1s`)); err != nil {
+	if err := h.store.PutRunner(h.bind(testerRunner(t, runner, `beat`, `1s`))); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, `the good runner to be written`, func() bool { return len(confFiles(t, storage)) == 1 })
@@ -101,7 +101,7 @@ func TestTesterBadIntervalReportsUp(t *testing.T) {
 	onlyFile(t, storage) // the good one was written
 
 	// now break it the way an operator would, a duration with no unit
-	if err := h.store.PutRunner(testerRunner(t, runner, `beat`, `3`)); err != nil {
+	if err := h.store.PutRunner(h.bind(testerRunner(t, runner, `beat`, `3`))); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, `the broken interval to be reported`, func() bool {
@@ -126,7 +126,7 @@ func TestTesterBadIntervalReportsUp(t *testing.T) {
 	})
 
 	// fix it, and the error should clear itself without anything having to retract it
-	if err := h.store.PutRunner(testerRunner(t, runner, `beat`, `5s`)); err != nil {
+	if err := h.store.PutRunner(h.bind(testerRunner(t, runner, `beat`, `5s`))); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, `the fix to clear the error`, func() bool {
@@ -155,13 +155,13 @@ func TestTesterBadTagReportsUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, `the Tester registration to reach the server`, func() bool {
-		kinds, err := h.store.IngesterKinds(ingester)
+		kinds, err := h.store.IngesterKinds(h.key(ingester))
 		return err == nil && len(kinds) == 1
 	})
 
 	runner := uuid.New()
 	good := testerRunner(t, runner, `beat`, `1s`)
-	if err := h.store.PutRunner(good); err != nil {
+	if err := h.store.PutRunner(h.bind(good)); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, `the good runner to report clean`, func() bool {
@@ -175,7 +175,7 @@ func TestTesterBadTagReportsUp(t *testing.T) {
 		t.Run(tag, func(t *testing.T) {
 			bad := testerRunner(t, runner, `beat`, `1s`)
 			bad = setTag(t, bad, tag)
-			if err := h.store.PutRunner(bad); err != nil {
+			if err := h.store.PutRunner(h.bind(bad)); err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, `the bad tag to be reported`, func() bool {
@@ -198,7 +198,7 @@ func TestTesterBadTagReportsUp(t *testing.T) {
 			}
 
 			// put it back and the error clears
-			if err := h.store.PutRunner(good); err != nil {
+			if err := h.store.PutRunner(h.bind(good)); err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, `the fix to clear the error`, func() bool {
@@ -235,7 +235,7 @@ func TestTesterBadIntervalRefusesPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, `the Tester registration to reach the server`, func() bool {
-		kinds, err := h.store.IngesterKinds(ingester)
+		kinds, err := h.store.IngesterKinds(h.key(ingester))
 		return err == nil && len(kinds) == 1
 	})
 	waitFor(t, `the ingester to be tracked as connected`, func() bool {
@@ -251,7 +251,7 @@ func TestTesterBadIntervalRefusesPush(t *testing.T) {
 	form.Set(`var.Tag-Name`, `test`)
 	form.Set(`var.Interval`, `3`)
 
-	code, body, _ := h.post(t, `/ui/save`, form)
+	code, body, _ := h.save(t, form)
 	if code != http.StatusOK {
 		t.Fatalf("POST /ui/save = %d: %s", code, body)
 	}

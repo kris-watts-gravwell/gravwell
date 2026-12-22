@@ -10,8 +10,9 @@ package rpc
 
 import (
 	"context"
-	"crypto/hmac"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 
 	"golang.org/x/net/websocket"
 
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/identity"
 	"github.com/gravwell/gravwell/v4/ingest/log"
 )
 
@@ -42,15 +44,19 @@ type ClientConfig struct {
 	// The scheme is translated to ws or wss.
 	Webserver string
 
-	// Token is the shared secret.  REQUIRED.  It is never transmitted.
-	Token string
+	// Credential is the credential file this ingester was given: its key, its
+	// certificate, and the authority certificates the webserver's certificate is checked
+	// against.  REQUIRED.
+	Credential *identity.Credential
 
 	// Path is the route the server handler is mounted on.  Optional, defaults to
 	// DefaultPath.
 	Path string
 
-	// ID and Class identify this ingester.  Both are bound into the handshake, so a
-	// session cannot later claim to be something else.  Both optional.
+	// ID and Class are what this ingester says it is.  Both are covered by the handshake
+	// signature, so a session cannot later claim to be something else, but they are a
+	// statement by a holder of the credential and not something the credential proves.
+	// Both optional.
 	ID    uuid.UUID
 	Class string
 
@@ -114,15 +120,17 @@ func (c ClientConfig) wsURL() (r string, err error) {
 	return
 }
 
-// Dial connects to a route handler, authenticates against the shared token, and returns
-// the authenticated session.  The returned session is live, its read loop is running, and
+// Dial connects to a route handler, checks the webserver's certificate, proves this
+// ingester's credential, and returns the authenticated session.  The returned session is live, its read loop is running, and
 // the caller owns closing it.
 //
 // The context bounds the dial and the handshake.  The dial, including the HTTP upgrade, is
 // run under it; the handshake that follows is enforced with deadlines on the connection.
 func Dial(ctx context.Context, cfg ClientConfig) (s *Session, err error) {
-	if cfg.Token == `` {
-		err = ErrEmptyToken
+	if err = cfg.Credential.Validate(); err != nil {
+		err = fmt.Errorf("%w: %w", ErrNoCredential, err)
+		return
+	} else if err = ValidClass(cfg.Class); err != nil {
 		return
 	}
 	if ctx == nil {
@@ -182,7 +190,7 @@ func Dial(ctx context.Context, cfg ClientConfig) (s *Session, err error) {
 		return
 	}
 	// a small limit until the server has authenticated, see handshakeMaxPayload
-	conn.MaxPayloadBytes = min(handshakeMaxPayload, cfg.MaxPayloadBytes)
+	conn.MaxPayloadBytes = handshakeMaxPayload
 
 	var keys sessionKeys
 	if keys, err = authenticateClient(ctx, conn, cfg); err != nil {
@@ -192,6 +200,9 @@ func Dial(ctx context.Context, cfg ClientConfig) (s *Session, err error) {
 	conn.MaxPayloadBytes = cfg.MaxPayloadBytes
 
 	s = newSession(conn, cfg.Handlers, lgr, cfg.ID, cfg.Class, keys, cfg.MaxInflight, 0)
+	// a client's session carries its own credential, the same one the server sees
+	s.credential, _ = identity.CredentialID(cfg.Credential.Certificate)
+	s.fingerprint = cfg.Credential.Fingerprint()
 	go s.serve()
 
 	if interval := resolvePingInterval(cfg.PingInterval); interval > 0 {
@@ -213,14 +224,15 @@ func resolvePingInterval(d time.Duration) time.Duration {
 	return d
 }
 
-// authenticateClient runs the client half of the challenge/response.
+// authenticateClient runs the client half of the handshake.
 //
-// The server proof is checked before the client sends anything derived from the token, so
-// an endpoint that cannot prove it holds the shared secret learns nothing from us.
+// The server's certificate and signature are checked before the client sends anything
+// about itself, so an endpoint that is not a webserver of our authority learns nothing
+// from us, not even which ingester it was talking to.
 //
-// The verdict is checked too.  The server proof alone does not show that the endpoint is
-// the server, an endpoint without the token can relay our hello to the real one, so an
-// acceptance that does not carry the server's proof of it is refused.
+// The verdict is checked too: an acceptance has to carry a confirmation sealed with the
+// keys the handshake derived, which an endpoint that merely relayed the handshake does
+// not have.
 func authenticateClient(ctx context.Context, conn *websocket.Conn, cfg ClientConfig) (keys sessionKeys, err error) {
 	deadline := time.Now().Add(cfg.HandshakeTimeout)
 	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
@@ -231,19 +243,19 @@ func authenticateClient(ctx context.Context, conn *websocket.Conn, cfg ClientCon
 	}
 	defer conn.SetDeadline(time.Time{})
 
-	var cnonce []byte
-	if cnonce, err = newNonce(); err != nil {
+	hello := clientHello{Version: ProtocolVersion}
+	if hello.Nonce, err = newNonce(); err != nil {
 		return
 	}
-	hello := clientHello{
-		Version: ProtocolVersion,
-		Nonce:   cnonce,
-		ID:      cfg.ID,
-		Class:   cfg.Class,
+	var share clientShare
+	if share, hello.Share, err = newClientShare(); err != nil {
+		return keys, fmt.Errorf("failed to generate key shares %w", err)
 	}
 	if err = websocket.JSON.Send(conn, hello); err != nil {
 		return keys, fmt.Errorf("failed to send hello %w", err)
 	}
+	ts := newTranscript()
+	ts.addHello(hello)
 
 	var sc serverChallenge
 	if err = websocket.JSON.Receive(conn, &sc); err != nil {
@@ -254,15 +266,38 @@ func authenticateClient(ctx context.Context, conn *websocket.Conn, cfg ClientCon
 	} else if !validNonce(sc.Nonce) {
 		return keys, ErrBadNonce
 	}
+	ts.addChallenge(sc)
+	challengeSum := ts.sum()
 
-	// verify the server before proving anything about ourselves
-	want := proof(cfg.Token, serverProofLabel, cnonce, sc.Nonce, cfg.ID, cfg.Class)
-	if !hmac.Equal(want, sc.Proof) {
-		return keys, fmt.Errorf("%w, the server does not hold the shared token", ErrAuthFailed)
+	// verify the server before saying anything about ourselves
+	var srvCert *x509.Certificate
+	if srvCert, err = x509.ParseCertificate(sc.Certificate); err != nil {
+		return keys, fmt.Errorf("%w, the server's certificate does not parse", ErrAuthFailed)
+	}
+	if err = identity.VerifyServer(srvCert, cfg.Credential.Roots); err != nil {
+		return keys, fmt.Errorf("%w, the server is not a webserver of our authority: %w", ErrAuthFailed, err)
+	}
+	if err = verifySignature(srvCert, signed(serverSigLabel, challengeSum), sc.Signature); err != nil {
+		return keys, fmt.Errorf("%w, the server does not hold its certificate's key", ErrAuthFailed)
 	}
 
-	cr := clientResponse{
-		Proof: proof(cfg.Token, clientProofLabel, cnonce, sc.Nonce, cfg.ID, cfg.Class),
+	var xs, ms []byte
+	if xs, ms, err = share.secrets(sc.Share); err != nil {
+		return
+	}
+	var hk handshakeKeys
+	if hk, err = deriveKeys(xs, ms, challengeSum); err != nil {
+		return keys, fmt.Errorf("failed to derive session keys %w", err)
+	}
+
+	ci := clientIdentity{Certificate: cfg.Credential.Certificate.Raw, ID: cfg.ID, Class: cfg.Class}
+	idSum := identitySum(challengeSum, sc.Signature, ci)
+	if ci.Signature, err = cfg.Credential.Key.Sign(rand.Reader, signed(clientSigLabel, idSum), nil); err != nil {
+		return keys, fmt.Errorf("failed to sign the handshake %w", err)
+	}
+	var cr clientResponse
+	if cr.Sealed, err = sealHandshake(hk.hsClient, ci, challengeSum); err != nil {
+		return keys, fmt.Errorf("failed to seal the response %w", err)
 	}
 	if err = websocket.JSON.Send(conn, cr); err != nil {
 		return keys, fmt.Errorf("failed to send response %w", err)
@@ -278,11 +313,12 @@ func authenticateClient(ctx context.Context, conn *websocket.Conn, cfg ClientCon
 		}
 		return keys, ErrAuthFailed
 	}
-	if !hmac.Equal(proof(cfg.Token, resultProofLabel, cnonce, sc.Nonce, cfg.ID, cfg.Class), res.Proof) {
-		return keys, fmt.Errorf("%w, the acceptance does not carry the server's proof", ErrAuthFailed)
+	var confirm []byte
+	if err = openHandshake(hk.hsServer, res.Sealed, idSum, &confirm); err != nil || !sameSum(confirm, idSum) {
+		return keys, fmt.Errorf("%w, the acceptance was not made by the server that proved itself", ErrAuthFailed)
 	}
-	keys = deriveKeys(cfg.Token, cnonce, sc.Nonce, cfg.ID, cfg.Class, true)
-	return
+	keys = hk.session(true)
+	return keys, nil
 }
 
 // keepalive pings the server until the session ends.  This is what notices a server that

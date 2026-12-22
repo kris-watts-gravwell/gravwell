@@ -176,7 +176,7 @@ func TestProxyTrustParsing(t *testing.T) {
 		}
 	}
 	// a bad entry has to fail the whole server rather than quietly trust less than asked
-	if _, err := NewServer(ServerConfig{Token: testToken, TrustedProxies: []string{`nonsense`}}); err == nil {
+	if _, err := NewServer(ServerConfig{Identity: testIdentity, TrustedProxies: []string{`nonsense`}}); err == nil {
 		t.Error(`a server with an unparseable trusted proxy should not start`)
 	}
 	pt := trustOrDie(t)
@@ -189,7 +189,7 @@ func TestProxyTrustParsing(t *testing.T) {
 // different clients arriving through one proxy must not share a throttle entry.
 func TestServerThrottlesPerForwardedClient(t *testing.T) {
 	srv, err := NewServer(ServerConfig{
-		Token:          testToken,
+		Identity:       testIdentity,
 		AuthRateWindow: time.Hour,
 		// httptest connects over loopback, so that is our "load balancer"
 		TrustedProxies: []string{`127.0.0.0/8`, `::1`},
@@ -233,7 +233,7 @@ func TestServerThrottlesPerForwardedClient(t *testing.T) {
 // which is the default.  Everything collapses onto the proxy's address, which is exactly
 // why the configuration matters.
 func TestServerIgnoresHeadersWithoutTrust(t *testing.T) {
-	srv, err := NewServer(ServerConfig{Token: testToken, AuthRateWindow: time.Hour})
+	srv, err := NewServer(ServerConfig{Identity: testIdentity, AuthRateWindow: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestThrottleKey(t *testing.T) {
 // owns a /64 must not get a fresh allowance for every address in it.
 func TestServerThrottlesIPv6ByPrefix(t *testing.T) {
 	srv, err := NewServer(ServerConfig{
-		Token:          testToken,
+		Identity:       testIdentity,
 		AuthRateWindow: time.Hour,
 		TrustedProxies: []string{`127.0.0.0/8`, `::1`},
 	})

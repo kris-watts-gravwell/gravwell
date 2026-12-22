@@ -82,9 +82,9 @@ func TestPollInterval(t *testing.T) {
 	// Verify rejects what PollInterval would have to paper over
 	base := func() Config {
 		return Config{
-			Webserver:  []string{`10.0.0.1:8080`},
-			Auth_Token: `token`,
-			Storage:    t.TempDir(),
+			Webserver:       []string{`10.0.0.1:8080`},
+			Credential_File: testCredentialFile(t),
+			Storage:         t.TempDir(),
 		}
 	}
 	for _, bad := range []string{`nonsense`, `1ms`, `-5s`, `0s`} {
@@ -108,10 +108,14 @@ func TestRunnerQueryMatches(t *testing.T) {
 	mine := uuid.New()
 	other := uuid.New()
 	third := uuid.New()
-	q := RunnerQuery{ID: mine, Class: `edge`, Kinds: []string{`okta`, `jamf`}}
+	// every runner here is bound to the credential the query carries, so what is under
+	// test is the rules that apply within one credential.  The credential rule itself is
+	// TestRunnerQueryMatchesCredential.
+	cred := uuid.New()
+	q := RunnerQuery{ID: mine, Class: `edge`, Kinds: []string{`okta`, `jamf`}, CredentialID: cred}
 
 	rd := func(kind string, a *Assignment) RunnerDefinition {
-		return RunnerDefinition{Kind: kind, Name: `n`, Assigned: a}
+		return RunnerDefinition{Kind: kind, Name: `n`, Assigned: a, CredentialID: cred}
 	}
 
 	for _, tc := range []struct {
@@ -151,13 +155,13 @@ func TestRunnerQueryMatches(t *testing.T) {
 	}
 
 	// an ingester that has registered nothing matches nothing, it cannot run anything
-	empty := RunnerQuery{ID: mine, Class: `edge`}
+	empty := RunnerQuery{ID: mine, Class: `edge`, CredentialID: cred}
 	if empty.Matches(rd(`okta`, nil)) {
 		t.Error(`an ingester with no registered kinds should match nothing`)
 	}
 
 	// an ingester with no class is still excluded by a class list, it is not a wildcard
-	noClass := RunnerQuery{ID: mine, Kinds: []string{`okta`}}
+	noClass := RunnerQuery{ID: mine, Kinds: []string{`okta`}, CredentialID: cred}
 	if noClass.Matches(rd(`okta`, &Assignment{Classes: []string{`edge`}})) {
 		t.Error(`an ingester with no class should not match a class list`)
 	}
@@ -198,10 +202,10 @@ func TestAssignmentHelpers(t *testing.T) {
 // than every ingester that registered its kind, and the usual filters still apply to the
 // one it is pinned to.
 func TestRunnerQueryMatchesSingleton(t *testing.T) {
-	mine, other := uuid.New(), uuid.New()
-	q := RunnerQuery{ID: mine, Class: `hosted`, Kinds: []string{`okta`}, Pools: []string{`eu`}}
+	mine, other, cred := uuid.New(), uuid.New(), uuid.New()
+	q := RunnerQuery{ID: mine, Class: `hosted`, Kinds: []string{`okta`}, Pools: []string{`eu`}, CredentialID: cred}
 	single := func(a *Assignment) RunnerDefinition {
-		return RunnerDefinition{Kind: `okta`, Name: `n`, Singleton: true, Assigned: a}
+		return RunnerDefinition{Kind: `okta`, Name: `n`, Singleton: true, Assigned: a, CredentialID: cred}
 	}
 
 	for _, tc := range []struct {
@@ -220,7 +224,7 @@ func TestRunnerQueryMatchesSingleton(t *testing.T) {
 		{`pinned to us, pool still filters`, single(&Assignment{UUIDs: []uuid.UUID{mine}, Pool: `us`}), false},
 		{`pinned to us and every filter passes`, single(&Assignment{UUIDs: []uuid.UUID{mine}, Classes: []string{`hosted`}, Pool: `eu`}), true},
 		{`pinned to us but a kind we cannot run`, RunnerDefinition{Kind: `wiz`, Name: `n`, Singleton: true,
-			Assigned: &Assignment{UUIDs: []uuid.UUID{mine}}}, false},
+			Assigned: &Assignment{UUIDs: []uuid.UUID{mine}}, CredentialID: cred}, false},
 	} {
 		if got := q.Matches(tc.rd); got != tc.want {
 			t.Errorf("%s: Matches = %v, want %v", tc.name, got, tc.want)
@@ -228,7 +232,7 @@ func TestRunnerQueryMatchesSingleton(t *testing.T) {
 	}
 
 	// the same runner without the flag keeps the ordinary meaning of unassigned
-	if !q.Matches(RunnerDefinition{Kind: `okta`, Name: `n`}) {
+	if !q.Matches(RunnerDefinition{Kind: `okta`, Name: `n`, CredentialID: cred}) {
 		t.Error("an unassigned non-singleton no longer reaches an ingester that can run it")
 	}
 }

@@ -116,6 +116,14 @@ type RunnerQuery struct {
 	// covers the poll and the push, which is the only way those two can agree.
 	Pools []string `json:",omitempty"`
 
+	// CredentialID is the credential this ingester connected with.
+	//
+	// Like Pools it is filled in by the server, from the authenticated session, and is
+	// never read off the wire: it is the one thing about an ingester that is proven
+	// rather than stated, and it is what decides which configurations exist for it at
+	// all.  The other filters only narrow within that.
+	CredentialID uuid.UUID `json:",omitzero"`
+
 	// SingletonKinds names the kinds this ingester knows to be singletons, so a runner of
 	// one is held to the singleton rule in Matches even when it was saved before its kind
 	// became one and still carries Singleton false.
@@ -145,7 +153,16 @@ type RunnerQuery struct {
 // Whether a runner is a singleton is the union of what it was saved as and what the query
 // knows of its kind, see SingletonKinds.  The reading that delivers to fewer ingesters
 // wins.
+//
+// Before any of that comes the credential.  A runner is bound to one credential and is
+// handed only to an ingester that connected with it.  The UUID, class and pools are what
+// an ingester says they are, and every ingester sharing a credential can say the same, so
+// they narrow delivery within a credential and never widen it past one.  A runner bound
+// to no credential, or a query that carries none, matches nothing.
 func (q RunnerQuery) Matches(rd RunnerDefinition) bool {
+	if rd.CredentialID == uuid.Nil() || rd.CredentialID != q.CredentialID {
+		return false
+	}
 	if !q.supports(rd.Kind) {
 		return false
 	}

@@ -198,7 +198,7 @@ func TestThrottleConcurrent(t *testing.T) {
 // TestServerThrottlesReconnect is the end to end behaviour: a client that reconnects too
 // fast is told to go away before the upgrade and the connection is closed.
 func TestServerThrottlesReconnect(t *testing.T) {
-	srv, err := NewServer(ServerConfig{Token: testToken, AuthRateWindow: time.Hour})
+	srv, err := NewServer(ServerConfig{Identity: testIdentity, AuthRateWindow: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestServerThrottlesReconnect(t *testing.T) {
 
 	// the first attempt authenticates normally
 	sess, err := Dial(context.Background(), ClientConfig{
-		Webserver: ts.URL, Token: testToken, ID: uuid.New(), PingInterval: -1,
+		Webserver: ts.URL, Credential: testCredential, ID: uuid.New(), PingInterval: -1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -216,7 +216,7 @@ func TestServerThrottlesReconnect(t *testing.T) {
 
 	// the second is refused before it ever becomes a websocket
 	if s2, err := Dial(context.Background(), ClientConfig{
-		Webserver: ts.URL, Token: testToken, ID: uuid.New(), PingInterval: -1,
+		Webserver: ts.URL, Credential: testCredential, ID: uuid.New(), PingInterval: -1,
 	}); err == nil {
 		s2.Close()
 		t.Fatal(`a client that reconnected immediately was allowed to authenticate`)
@@ -243,7 +243,7 @@ func TestServerThrottlesReconnect(t *testing.T) {
 
 // TestServerThrottleRecovers checks that a client can get back in once the window passes.
 func TestServerThrottleRecovers(t *testing.T) {
-	srv, err := NewServer(ServerConfig{Token: testToken, AuthRateWindow: 150 * time.Millisecond})
+	srv, err := NewServer(ServerConfig{Identity: testIdentity, AuthRateWindow: 150 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestServerThrottleRecovers(t *testing.T) {
 	defer ts.Close()
 
 	first, err := Dial(context.Background(), ClientConfig{
-		Webserver: ts.URL, Token: testToken, ID: uuid.New(), PingInterval: -1,
+		Webserver: ts.URL, Credential: testCredential, ID: uuid.New(), PingInterval: -1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -259,7 +259,7 @@ func TestServerThrottleRecovers(t *testing.T) {
 	defer first.Close()
 
 	if s2, err := Dial(context.Background(), ClientConfig{
-		Webserver: ts.URL, Token: testToken, ID: uuid.New(), PingInterval: -1,
+		Webserver: ts.URL, Credential: testCredential, ID: uuid.New(), PingInterval: -1,
 	}); err == nil {
 		s2.Close()
 		t.Fatal(`an immediate reconnect was allowed`)
@@ -267,7 +267,7 @@ func TestServerThrottleRecovers(t *testing.T) {
 
 	time.Sleep(300 * time.Millisecond)
 	third, err := Dial(context.Background(), ClientConfig{
-		Webserver: ts.URL, Token: testToken, ID: uuid.New(), PingInterval: -1,
+		Webserver: ts.URL, Credential: testCredential, ID: uuid.New(), PingInterval: -1,
 	})
 	if err != nil {
 		t.Fatalf("a client was still refused after the window passed: %v", err)
@@ -277,7 +277,7 @@ func TestServerThrottleRecovers(t *testing.T) {
 
 // TestServerThrottleDisabled covers the escape hatch the rest of the suite relies on.
 func TestServerThrottleDisabled(t *testing.T) {
-	srv, err := NewServer(ServerConfig{Token: testToken, AuthRateWindow: -1})
+	srv, err := NewServer(ServerConfig{Identity: testIdentity, AuthRateWindow: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestServerThrottleDisabled(t *testing.T) {
 	defer ts.Close()
 	for i := range 5 {
 		sess, err := Dial(context.Background(), ClientConfig{
-			Webserver: ts.URL, Token: testToken, ID: uuid.New(), PingInterval: -1,
+			Webserver: ts.URL, Credential: testCredential, ID: uuid.New(), PingInterval: -1,
 		})
 		if err != nil {
 			t.Fatalf("dial %d: %v", i, err)
@@ -299,7 +299,7 @@ func TestServerThrottleDisabled(t *testing.T) {
 
 // TestServerThrottleDefaults checks the defaults are the ones documented.
 func TestServerThrottleDefaults(t *testing.T) {
-	srv, err := NewServer(ServerConfig{Token: testToken})
+	srv, err := NewServer(ServerConfig{Identity: testIdentity})
 	if err != nil {
 		t.Fatal(err)
 	}

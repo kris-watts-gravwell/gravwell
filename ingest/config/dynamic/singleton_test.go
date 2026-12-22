@@ -19,9 +19,9 @@ import (
 // still carries Singleton false, and the query's SingletonKinds is what holds it to the
 // rule.
 func TestMatchesSingletonKinds(t *testing.T) {
-	me := uuid.New()
-	rd := RunnerDefinition{Kind: `okta`, Name: `prod`, UUID: uuid.New()}
-	q := RunnerQuery{ID: me, Kinds: []string{`okta`}}
+	me, cred := uuid.New(), uuid.New()
+	rd := RunnerDefinition{Kind: `okta`, Name: `prod`, UUID: uuid.New(), CredentialID: cred}
+	q := RunnerQuery{ID: me, Kinds: []string{`okta`}, CredentialID: cred}
 	if !q.Matches(rd) {
 		t.Fatal("an unassigned runner of an ordinary kind should match")
 	}

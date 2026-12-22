@@ -12,13 +12,17 @@
 // creating and editing runner configurations.
 //
 // It is a development tool, not a product.  It has no user authentication on the web
-// interface, so bind it to a loopback address or a trusted network.  Nothing it holds
-// outlives the process: stopping it is how you reset it.
+// interface, so bind it to a loopback address or a trusted network.  Runners and what
+// ingesters report do not outlive the process: stopping it is how you reset it.
 //
-//	test_server -bind 127.0.0.1:8080 -secret <shared token>
+//	test_server -bind 127.0.0.1:8080 -credentials /tmp/test_server.credentials
 //
-// Ingesters connect to ws://<bind>/api/ingesters/control and authenticate with the same
-// shared token, which is never transmitted, see the rpc package for how that works.
+// The server keeps an ingester certificate authority.  Create a credential on the web
+// interface, download its file, and point an ingester's Credential-File at it.  Ingesters
+// connect to ws://<bind>/api/ingesters/control and prove that credential, see the rpc
+// package for how.  With -credentials the authority and the credentials it issued are
+// kept in that file, so a downloaded credential keeps working across a restart; without
+// it they are forgotten with everything else.
 package main
 
 import (
@@ -33,6 +37,7 @@ import (
 	"time"
 
 	"github.com/gravwell/gravwell/v4/client"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/identity"
 	"github.com/gravwell/gravwell/v4/ingest/log"
 )
 
@@ -42,8 +47,8 @@ const (
 )
 
 var (
-	bind   = flag.String(`bind`, `127.0.0.1:8080`, "address:port to serve the HTTP interface on")
-	secret = flag.String(`secret`, ``, "shared authentication token, required")
+	bind     = flag.String(`bind`, `127.0.0.1:8080`, "address:port to serve the HTTP interface on")
+	credPath = flag.String(`credentials`, ``, "file to keep the ingester certificate authority and the issued credentials in, created if missing; without it they live in memory and every downloaded credential stops working when the server restarts")
 	// none by default, see NewServer
 	proxies = flag.String(`trusted-proxies`, ``, "comma separated addresses or CIDR prefixes of reverse proxies in front of this server, whose forwarding headers may be believed")
 )
@@ -57,10 +62,6 @@ func main() {
 }
 
 func run() (err error) {
-	if *secret == `` {
-		return errors.New("-secret is required, it is the shared token ingesters authenticate with")
-	}
-
 	lgr, err := log.NewStderrLogger(``)
 	if err != nil {
 		return fmt.Errorf("failed to build a logger %w", err)
@@ -76,7 +77,16 @@ func run() (err error) {
 			trusted = append(trusted, p)
 		}
 	}
-	srv, _, err := NewServer(store, *secret, lgr, trusted...)
+	var creds *Credentials
+	if *credPath != `` {
+		creds, err = OpenCredentials(*credPath)
+	} else {
+		creds, err = NewCredentials()
+	}
+	if err != nil {
+		return fmt.Errorf("failed to set up the certificate authority %w", err)
+	}
+	srv, _, err := NewServer(store, creds, lgr, trusted...)
 	if err != nil {
 		return err
 	}
@@ -92,8 +102,12 @@ func run() (err error) {
 	errCh := make(chan error, 1)
 	go func() {
 		lgr.Info("serving", log.KV("bind", *bind), log.KV("rpc", client.INGESTERS_CONTROL_URL))
-		fmt.Printf("dynamic config test server\n  web interface  http://%s/\n  ingester RPC   ws://%s%s\n  storage        in memory, nothing is persisted\n",
-			*bind, *bind, client.INGESTERS_CONTROL_URL)
+		kept := `in memory, downloaded credentials stop working at restart`
+		if *credPath != `` {
+			kept = *credPath
+		}
+		fmt.Printf("dynamic config test server\n  web interface  http://%s/\n  ingester RPC   ws://%s%s\n  storage        in memory, nothing is persisted\n  credentials    %s\n  authority      %s %s\n",
+			*bind, *bind, client.INGESTERS_CONTROL_URL, kept, identity.Algorithm, creds.Authority().Fingerprint())
 		if lerr := hsrv.ListenAndServe(); lerr != nil && !errors.Is(lerr, http.ErrServerClosed) {
 			errCh <- lerr
 		}

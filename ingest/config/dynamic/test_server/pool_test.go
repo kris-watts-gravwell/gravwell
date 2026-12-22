@@ -37,7 +37,8 @@ func TestPoolPinnedRunnerReachesOnlyMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rsrv, err := rpc.NewServer(rpc.ServerConfig{Token: testSecret, Handlers: mux, AuthRateWindow: -1, OnSession: api.OnSession})
+	auth := newRigAuth(t)
+	rsrv, err := rpc.NewServer(rpc.ServerConfig{Identity: auth.identity, Handlers: mux, AuthRateWindow: -1, OnSession: api.OnSession})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +60,7 @@ func TestPoolPinnedRunnerReachesOnlyMembers(t *testing.T) {
 		if err := m.Register(dynamic.MethodRefresh, func(context.Context, json.RawMessage) (any, error) { return nil, nil }); err != nil {
 			t.Fatal(err)
 		}
-		s, err := rpc.Dial(ctx, rpc.ClientConfig{Webserver: ts.URL, Path: client.INGESTERS_CONTROL_URL, Token: testSecret, ID: id, Class: `edge`, Handlers: m, PingInterval: -1})
+		s, err := rpc.Dial(ctx, rpc.ClientConfig{Webserver: ts.URL, Path: client.INGESTERS_CONTROL_URL, Credential: auth.cred, ID: id, Class: `edge`, Handlers: m, PingInterval: -1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,6 +75,9 @@ func TestPoolPinnedRunnerReachesOnlyMembers(t *testing.T) {
 
 	rd := testerRunner(t, uuid.New(), `pooled`, `1s`)
 	rd.Assigned = &dynamic.Assignment{Pool: `east`}
+	// both ingesters hold the credential the runner is bound to, so the pool is the only
+	// thing that tells them apart
+	rd.CredentialID = auth.credID
 	if err = store.PutRunner(rd); err != nil {
 		t.Fatal(err)
 	}

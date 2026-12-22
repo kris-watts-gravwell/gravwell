@@ -20,7 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gravwell/gravwell/v4/ingest/config"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/identity"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/rpc"
 )
 
 const (
@@ -35,24 +36,30 @@ const (
 	// disagreement between the two would mean writing files that nothing ever reads.
 	confExt = `.conf`
 
-	// envIngestControlAuth is where Auth-Token may be supplied from the environment.
-	//
-	// It is deliberately the same variable the webserver reads for Ingest-Control-Auth.
-	// This is one secret with two ends, and giving each end its own name is an invitation
-	// for them to drift -- which fails as an authentication error on the ingester, the one
-	// place with no way to explain that the two halves disagree.  It also lets a container
-	// hand the same value to both without baking a credential into an image.
-	envIngestControlAuth = `GRAVWELL_INGEST_CONTROL_AUTH`
+	// envIngestControlCredential may hold the credential itself, the PEM text an operator
+	// downloaded, for an ingester that has nowhere to keep a file.  A container is the
+	// usual case.  Credential-File wins when both are set.
+	envIngestControlCredential = `GRAVWELL_INGEST_CONTROL_CREDENTIAL`
 )
 
 // Config type manages the static config for dynamic ingesters which specifies
-// the storage location, webserver addresses, authentication token, and other
+// the storage location, webserver addresses, credential, and other
 // configuration parameters needed to perform dynamic configuration
 type Config struct {
-	Webserver  []string //REQUIRED list of webservers to communicate with
-	Auth_Token string   //REQUIRED authentication token for webservers
-	Storage    string   //REQUIRED storage location for configs
-	Class      string   //OPTIONAL free form string to categorize an ingester for pulling configs
+	Webserver []string //REQUIRED list of webservers to communicate with
+
+	//REQUIRED unless the credential is supplied in the environment: the path of the
+	//credential file an operator generated on the webserver and downloaded.  It holds this
+	//ingester's key, its certificate, and the certificate of the authority the webserver
+	//is checked against.  The path is reported with the rest of the configuration, the
+	//contents never are: the credential is held in a member that is not marshalled.
+	Credential_File string
+
+	// cred is the credential Verify loaded, from Credential_File or the environment.
+	cred *identity.Credential
+
+	Storage string //REQUIRED storage location for configs
+	Class   string //OPTIONAL free form string to categorize an ingester for pulling configs
 
 	//OPTIONAL how often to ask the webserver for configuration, as a duration string
 	//e.g. "30s" or "5m".  Empty takes the default.  A webserver that pushes a change
@@ -61,10 +68,10 @@ type Config struct {
 
 	//OPTIONAL skip verification of the webserver's TLS certificate on https:// and wss://
 	//endpoints, for a webserver with a self signed certificate or one from a CA this host
-	//does not trust.  The connection is still encrypted and the Auth-Token handshake still
-	//authenticates the webserver, but anyone able to sit in the path can now terminate the
-	//TLS and collect a handshake to grind against the token offline.  Prefer installing
-	//the CA; this is for when that is not possible.
+	//does not trust.  This gives up less than it used to: the control handshake checks the
+	//webserver against the authority certificate in the credential file and encrypts every
+	//frame itself, whatever TLS does.  What is lost is TLS as a second layer, and the HTTP
+	//upgrade request is exposed to anyone in the path.  Prefer installing the CA.
 	Insecure_Skip_TLS_Verify bool
 }
 
@@ -107,20 +114,21 @@ func (c *Config) Verify() (err error) {
 		return
 	}
 
-	// A token in the configuration file wins; the environment only fills in one that is
-	// absent, which is the same precedence every other secret here uses.  This is checked
-	// after Enabled on purpose: an environment variable on its own must not switch dynamic
-	// configuration on for an ingester whose config never asked for it.
-	if err = config.LoadEnvVar(&c.Auth_Token, envIngestControlAuth, ``); err != nil {
-		return fmt.Errorf("failed to load %s %w", envIngestControlAuth, err)
-	}
-
 	if len(c.Webserver) == 0 {
 		return errors.New("missing webserver endpoints")
-	} else if len(c.Auth_Token) == 0 {
-		return errors.New("missing Auth-Token")
 	} else if len(c.Storage) == 0 {
 		return errors.New("missing Storage")
+	}
+	// a class that cannot be stated in the handshake is a mistake to report now, not an
+	// authentication failure to puzzle over later
+	if err = rpc.ValidClass(c.Class); err != nil {
+		return fmt.Errorf("invalid Class %q %w", c.Class, err)
+	}
+	// The credential is loaded after Enabled on purpose: an environment variable on its
+	// own must not switch dynamic configuration on for an ingester whose config never
+	// asked for it.
+	if err = c.loadCredential(); err != nil {
+		return
 	}
 
 	// iterate over the the Webserver endpoints and parse them as URLS
@@ -192,12 +200,43 @@ func (c *Config) Verify() (err error) {
 // Verify returns without looking at it, and the ingester starts with no dynamic
 // configuration and no complaint about the half filled in section meant to turn it on.
 func (c Config) Enabled() bool {
-	if len(c.Webserver) == 0 && c.Auth_Token == `` && c.Storage == `` &&
+	if len(c.Webserver) == 0 && c.Credential_File == `` && c.Storage == `` &&
 		c.Class == `` && c.Poll_Interval == `` && !c.Insecure_Skip_TLS_Verify {
 		return false
 	}
 	return true // SOMETHING was enabled, so run validate
 }
+
+// loadCredential reads and checks the credential.  A file named in the configuration
+// wins; the environment only supplies one when no file is named, the same precedence
+// every other secret here uses.  It is read once, here, so a credential that is missing or
+// damaged is reported at startup rather than at the first connection.
+func (c *Config) loadCredential() (err error) {
+	var data []byte
+	var from string
+	if c.Credential_File != `` {
+		from = `Credential-File ` + c.Credential_File
+		if data, err = os.ReadFile(c.Credential_File); err != nil {
+			return fmt.Errorf("failed to read %s %w", from, err)
+		}
+	} else if v, ok := os.LookupEnv(envIngestControlCredential); ok && strings.TrimSpace(v) != `` {
+		from = envIngestControlCredential
+		data = []byte(v)
+	} else {
+		return fmt.Errorf("missing Credential-File, and %s is not set", envIngestControlCredential)
+	}
+	if c.cred, err = identity.Parse(data); err != nil {
+		return fmt.Errorf("the credential in %s is not usable %w", from, err)
+	}
+	if _, err = identity.CredentialID(c.cred.Certificate); err != nil {
+		c.cred = nil
+		return fmt.Errorf("the credential in %s is not usable %w", from, err)
+	}
+	return nil
+}
+
+// Credential is the credential Verify loaded, nil before Verify has run.
+func (c Config) Credential() *identity.Credential { return c.cred }
 
 // checkWritableDir ensures that we can create files in the given directory by
 // creating a temporary file and then cleaning it up.

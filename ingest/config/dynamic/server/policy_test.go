@@ -31,7 +31,7 @@ func TestMergeStatusesFresh(t *testing.T) {
 	ing, runner := uuid.New(), uuid.New()
 	out := MergeStatuses(nil, []dynamic.RunnerStatus{
 		{UUID: runner, Kind: `tester`, Name: `beat`, Error: `boom`},
-	}, ing, t0)
+	}, rec(ing), t0)
 
 	if len(out) != 1 {
 		t.Fatalf("one report produced %d rows", len(out))
@@ -69,7 +69,7 @@ func TestMergeStatusesSince(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			out := MergeStatuses(prior, []dynamic.RunnerStatus{
 				{UUID: runner, Error: tc.now},
-			}, ing, t1)
+			}, rec(ing), t1)
 			if len(out) != 1 {
 				t.Fatalf("got %d rows", len(out))
 			}
@@ -92,7 +92,7 @@ func TestMergeStatusesReplaces(t *testing.T) {
 		{Runner: kept, Ingester: ing, Error: `boom`, Since: t0, Updated: t0},
 		{Runner: dropped, Ingester: ing, Error: `boom`, Since: t0, Updated: t0},
 	}
-	out := MergeStatuses(prior, []dynamic.RunnerStatus{{UUID: kept, Error: `boom`}}, ing, t1)
+	out := MergeStatuses(prior, []dynamic.RunnerStatus{{UUID: kept, Error: `boom`}}, rec(ing), t1)
 	if len(out) != 1 {
 		t.Fatalf("a one-runner report produced %d rows, the prior set was merged in", len(out))
 	}
@@ -101,7 +101,7 @@ func TestMergeStatusesReplaces(t *testing.T) {
 	}
 	// an empty report empties the set, which is how an ingester that has been handed
 	// nothing stops showing stale verdicts
-	if out = MergeStatuses(prior, nil, ing, t1); len(out) != 0 {
+	if out = MergeStatuses(prior, nil, rec(ing), t1); len(out) != 0 {
 		t.Errorf("an empty report produced %d rows", len(out))
 	}
 }
@@ -114,7 +114,7 @@ func TestMergeStatusesKeyless(t *testing.T) {
 	out := MergeStatuses(nil, []dynamic.RunnerStatus{
 		{Kind: `tester`, Name: `keyless`},
 		{UUID: uuid.New(), Kind: `tester`, Name: `real`},
-	}, ing, t0)
+	}, rec(ing), t0)
 	if len(out) != 1 {
 		t.Fatalf("got %d rows, want only the keyed one", len(out))
 	}
@@ -128,12 +128,17 @@ func TestMergeStatusesKeyless(t *testing.T) {
 // name its own ingester would let one plant a failure against another's name.
 func TestMergeStatusesIngester(t *testing.T) {
 	ing := uuid.New()
-	out := MergeStatuses(nil, []dynamic.RunnerStatus{{UUID: uuid.New()}}, ing, t0)
+	out := MergeStatuses(nil, []dynamic.RunnerStatus{{UUID: uuid.New()}}, rec(ing), t0)
 	if len(out) != 1 {
 		t.Fatalf("got %d rows", len(out))
 	}
 	if out[0].Ingester != ing {
 		t.Errorf("row attributed to %v, want %v", out[0].Ingester, ing)
+	}
+	// and the credential is the argument's too, so the row is filed under the record
+	// that reported it
+	if out[0].Key() != rec(ing) {
+		t.Errorf("row filed under %+v, want %+v", out[0].Key(), rec(ing))
 	}
 }
 
@@ -166,7 +171,7 @@ func TestMergeStatusesOneRowPerRunner(t *testing.T) {
 		{UUID: runner, Kind: `k`, Name: `n`, Error: `first`},
 		{UUID: uuid.New(), Kind: `k`, Name: `other`},
 		{UUID: runner, Kind: `k`, Name: `n`, Error: `second`},
-	}, ing, time.Now())
+	}, rec(ing), time.Now())
 	if len(out) != 2 {
 		t.Fatalf("got %d rows, want 2: %+v", len(out), out)
 	}

@@ -63,6 +63,10 @@ func TestStore(t *testing.T, newStore func(t *testing.T) Store) {
 		{`ForgetIngesterUnknown`, testStoreForgetIngesterUnknown},
 		{`ForgetIngesterOrphans`, testStoreForgetIngesterOrphans},
 		{`ForgetIngesterThenReRegister`, testStoreForgetIngesterThenReRegister},
+		{`RecordsPerCredential`, testStoreRecordsPerCredential},
+		{`StatusesPerCredential`, testStoreStatusesPerCredential},
+		{`ForgetIngesterEveryCredential`, testStoreForgetIngesterEveryCredential},
+		{`ForgetCredential`, testStoreForgetCredential},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.fn(t, newStore(t))
@@ -92,6 +96,13 @@ func runnerDef(kind, name string, id uuid.UUID) dynamic.RunnerDefinition {
 }
 
 func mustUUID(_ *testing.T) uuid.UUID { return uuid.New() }
+
+// suiteCredential is the credential every record in the suite is filed under, unless a
+// check is about two credentials.
+var suiteCredential = uuid.MustParse(`6a1c0f52-93d4-4b7e-a8f1-0c2d3e4f5a6b`)
+
+// rec is the record one ingester UUID has under suiteCredential.
+func rec(id uuid.UUID) IngesterKey { return IngesterKey{UUID: id, Credential: suiteCredential} }
 
 // kindNames is the kinds a definition list covers, as a set, so a check does not depend on
 // an ordering the interface never promised.
@@ -161,18 +172,18 @@ func testStoreEmpty(t *testing.T, s Store) {
 // configured against it is never delivered.
 func testStoreReplaceKindsReplaces(t *testing.T, s Store) {
 	id := mustUUID(t)
-	if err := s.ReplaceKinds(id, `hosted`, []dynamic.RunnerDefinition{
+	if err := s.ReplaceKinds(rec(id), `hosted`, []dynamic.RunnerDefinition{
 		kindDef(`tester`), kindDef(`retired`),
 	}); err != nil {
 		t.Fatalf("failed to register: %v", err)
 	}
-	if err := s.ReplaceKinds(id, `hosted`, []dynamic.RunnerDefinition{
+	if err := s.ReplaceKinds(rec(id), `hosted`, []dynamic.RunnerDefinition{
 		kindDef(`tester`), kindDef(`sqs`),
 	}); err != nil {
 		t.Fatalf("failed to re-register: %v", err)
 	}
 
-	kinds, err := s.IngesterKinds(id)
+	kinds, err := s.IngesterKinds(rec(id))
 	if err != nil {
 		t.Fatalf("failed to read the kinds of %v: %v", id, err)
 	}
@@ -204,7 +215,7 @@ func testStoreReplaceKindsReplaces(t *testing.T, s Store) {
 func testStoreReplaceKindsStampsIngester(t *testing.T, s Store) {
 	id := mustUUID(t)
 	before := time.Now()
-	if err := s.ReplaceKinds(id, `hosted`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err != nil {
+	if err := s.ReplaceKinds(rec(id), `hosted`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err != nil {
 		t.Fatalf("failed to register: %v", err)
 	}
 	ings, err := s.Ingesters()
@@ -217,6 +228,9 @@ func testStoreReplaceKindsStampsIngester(t *testing.T, s Store) {
 	ing := ings[0]
 	if ing.UUID != id {
 		t.Errorf("stored ingester %v, want %v", ing.UUID, id)
+	}
+	if ing.Credential != suiteCredential {
+		t.Errorf("stored the ingester under credential %v, want %v", ing.Credential, suiteCredential)
 	}
 	if ing.Class != `hosted` {
 		t.Errorf("stored class %q, want hosted", ing.Class)
@@ -234,7 +248,7 @@ func testStoreReplaceKindsStampsIngester(t *testing.T, s Store) {
 	}
 
 	// a class that changes is followed, an ingester can be moved between them
-	if err = s.ReplaceKinds(id, `http`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err != nil {
+	if err = s.ReplaceKinds(rec(id), `http`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err != nil {
 		t.Fatalf("failed to re-register under a new class: %v", err)
 	}
 	if ings, err = s.Ingesters(); err != nil {
@@ -247,11 +261,16 @@ func testStoreReplaceKindsStampsIngester(t *testing.T, s Store) {
 	}
 
 	// identity is required, a registration with no UUID is not filed under "nobody"
-	if err = s.ReplaceKinds(uuid.Nil(), `hosted`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err == nil {
+	if err = s.ReplaceKinds(rec(uuid.Nil()), `hosted`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err == nil {
 		t.Error("a registration with a nil ingester UUID was accepted")
 	}
+	// and so is the credential: a record filed under none would be one every credential's
+	// holders could reach, or none could
+	if err = s.ReplaceKinds(IngesterKey{UUID: mustUUID(t)}, `hosted`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err == nil {
+		t.Error("a registration with a nil credential was accepted")
+	}
 	// and so is a kind, it is the key everything else hangs off
-	if err = s.ReplaceKinds(mustUUID(t), `hosted`, []dynamic.RunnerDefinition{{}}); err == nil {
+	if err = s.ReplaceKinds(rec(mustUUID(t)), `hosted`, []dynamic.RunnerDefinition{{}}); err == nil {
 		t.Error("a registration with no kind was accepted")
 	}
 }
@@ -263,7 +282,7 @@ func testStoreKindLookup(t *testing.T, s Store) {
 	// identity on a registration is noise and must not be stored, see NormalizeKind
 	dirty := kindDef(`tester`)
 	dirty.Name, dirty.UUID = `should-not-persist`, mustUUID(t)
-	if err := s.ReplaceKinds(id, `hosted`, []dynamic.RunnerDefinition{dirty}); err != nil {
+	if err := s.ReplaceKinds(rec(id), `hosted`, []dynamic.RunnerDefinition{dirty}); err != nil {
 		t.Fatalf("failed to register: %v", err)
 	}
 	rd, err := s.Kind(`tester`)
@@ -297,7 +316,7 @@ func testStoreKindMetadata(t *testing.T, s Store) {
 		Documentation: []dynamic.DocLink{{Name: `guide`, Link: `https://example.invalid/guide`}},
 		Version:       dynamic.Version(`1.2.3`),
 	}
-	if err := s.ReplaceKinds(mustUUID(t), `hosted`, []dynamic.RunnerDefinition{
+	if err := s.ReplaceKinds(rec(mustUUID(t)), `hosted`, []dynamic.RunnerDefinition{
 		described, kindDef(`bare`),
 	}); err != nil {
 		t.Fatalf("failed to register: %v", err)
@@ -332,12 +351,12 @@ func testStoreKindMetadata(t *testing.T, s Store) {
 // delivered, so an interface offering targets has to ask which ingesters have it.
 func testStoreKindIngesters(t *testing.T, s Store) {
 	a, b := mustUUID(t), mustUUID(t)
-	if err := s.ReplaceKinds(a, `hosted`, []dynamic.RunnerDefinition{
+	if err := s.ReplaceKinds(rec(a), `hosted`, []dynamic.RunnerDefinition{
 		kindDef(`tester`), kindDef(`sqs`),
 	}); err != nil {
 		t.Fatalf("failed to register %v: %v", a, err)
 	}
-	if err := s.ReplaceKinds(b, `http`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err != nil {
+	if err := s.ReplaceKinds(rec(b), `http`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err != nil {
 		t.Fatalf("failed to register %v: %v", b, err)
 	}
 
@@ -375,6 +394,8 @@ func testStoreRunnerRoundTrip(t *testing.T, s Store) {
 	rd := runnerDef(`tester`, `first`, id)
 	rd.Assigned = &dynamic.Assignment{UUIDs: []uuid.UUID{pinned}, Classes: []string{`hosted`}, Pool: `east`}
 	rd.Metadata = &dynamic.RunnerMetadata{Icon: `<svg xmlns="http://www.w3.org/2000/svg"/>`}
+	cred := mustUUID(t)
+	rd.CredentialID = cred
 	if err := s.PutRunner(rd); err != nil {
 		t.Fatalf("failed to store a runner: %v", err)
 	}
@@ -400,6 +421,12 @@ func testStoreRunnerRoundTrip(t *testing.T, s Store) {
 	}
 	if got.Assigned.Pool != `east` {
 		t.Errorf("pinned pool came back %q, want east", got.Assigned.Pool)
+	}
+	// the credential a runner is bound to decides who may have it at all.  A store that
+	// dropped it would leave the runner delivered to nobody, and one that mixed it up
+	// would deliver it to the wrong ingesters.
+	if got.CredentialID != cred {
+		t.Errorf("the credential came back %v, want %v", got.CredentialID, cred)
 	}
 
 	// the same UUID is an edit, not a second runner
@@ -470,7 +497,7 @@ func testStoreDeleteRunner(t *testing.T, s Store) {
 	if err := s.PutRunner(runnerDef(`tester`, `beat`, runner)); err != nil {
 		t.Fatalf("failed to store a runner: %v", err)
 	}
-	if err := s.ReplaceStatuses(ingester, []dynamic.RunnerStatus{
+	if err := s.ReplaceStatuses(rec(ingester), []dynamic.RunnerStatus{
 		{UUID: runner, Kind: `tester`, Name: `beat`, Error: `missing unit in duration "3"`},
 	}); err != nil {
 		t.Fatalf("failed to report a status: %v", err)
@@ -506,7 +533,7 @@ func testStoreReplaceStatusesReplaces(t *testing.T, s Store) {
 	inA, inB := mustUUID(t), mustUUID(t)
 	one, two := mustUUID(t), mustUUID(t)
 
-	if err := s.ReplaceStatuses(inA, []dynamic.RunnerStatus{
+	if err := s.ReplaceStatuses(rec(inA), []dynamic.RunnerStatus{
 		{UUID: one, Kind: `tester`, Name: `beat`, Error: `missing unit in duration "3"`},
 		{UUID: two, Kind: `tester`, Name: `other`},
 	}); err != nil {
@@ -521,7 +548,7 @@ func testStoreReplaceStatusesReplaces(t *testing.T, s Store) {
 	}
 
 	// the runner comes good, and the report no longer mentions the other one at all
-	if err := s.ReplaceStatuses(inA, []dynamic.RunnerStatus{
+	if err := s.ReplaceStatuses(rec(inA), []dynamic.RunnerStatus{
 		{UUID: one, Kind: `tester`, Name: `beat`},
 	}); err != nil {
 		t.Fatalf("failed to re-report: %v", err)
@@ -536,7 +563,7 @@ func testStoreReplaceStatusesReplaces(t *testing.T, s Store) {
 	}
 
 	// a second ingester's report is its own, replacing one must not touch the other
-	if err := s.ReplaceStatuses(inB, []dynamic.RunnerStatus{
+	if err := s.ReplaceStatuses(rec(inB), []dynamic.RunnerStatus{
 		{UUID: one, Kind: `tester`, Name: `beat`, Error: `cannot reach the endpoint`},
 	}); err != nil {
 		t.Fatalf("failed to report from the second ingester: %v", err)
@@ -551,12 +578,12 @@ func testStoreReplaceStatusesReplaces(t *testing.T, s Store) {
 	}
 
 	// identity is required here too
-	if err := s.ReplaceStatuses(uuid.Nil(), nil); err == nil {
+	if err := s.ReplaceStatuses(rec(uuid.Nil()), nil); err == nil {
 		t.Error("a status report with a nil ingester UUID was accepted")
 	}
 	// a status with no runner UUID has nothing to key it on and is dropped, not stored
 	// and not an error: the ingester has already logged it
-	if err := s.ReplaceStatuses(inA, []dynamic.RunnerStatus{{Kind: `tester`, Name: `keyless`}}); err != nil {
+	if err := s.ReplaceStatuses(rec(inA), []dynamic.RunnerStatus{{Kind: `tester`, Name: `keyless`}}); err != nil {
 		t.Errorf("a report holding a keyless status failed outright: %v", err)
 	}
 	for _, row := range mustStatuses(t, s) {
@@ -577,7 +604,7 @@ func testStoreStatusSince(t *testing.T, s Store) {
 
 	report := func(msg string) StatusRow {
 		t.Helper()
-		if err := s.ReplaceStatuses(ingester, []dynamic.RunnerStatus{
+		if err := s.ReplaceStatuses(rec(ingester), []dynamic.RunnerStatus{
 			{UUID: runner, Kind: `tester`, Name: `beat`, Error: msg},
 		}); err != nil {
 			t.Fatalf("failed to report: %v", err)
@@ -639,12 +666,12 @@ func testStoreForgetIngester(t *testing.T, s Store) {
 	gone, stays := mustUUID(t), mustUUID(t)
 	runner := mustUUID(t)
 
-	if err := s.ReplaceKinds(gone, `hosted`, []dynamic.RunnerDefinition{
+	if err := s.ReplaceKinds(rec(gone), `hosted`, []dynamic.RunnerDefinition{
 		kindDef(`tester`), kindDef(`sqs`),
 	}); err != nil {
 		t.Fatalf("failed to register %v: %v", gone, err)
 	}
-	if err := s.ReplaceKinds(stays, `http`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err != nil {
+	if err := s.ReplaceKinds(rec(stays), `http`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err != nil {
 		t.Fatalf("failed to register %v: %v", stays, err)
 	}
 	pinned := runnerDef(`tester`, `beat`, runner)
@@ -652,12 +679,12 @@ func testStoreForgetIngester(t *testing.T, s Store) {
 	if err := s.PutRunner(pinned); err != nil {
 		t.Fatalf("failed to store a pinned runner: %v", err)
 	}
-	if err := s.ReplaceStatuses(gone, []dynamic.RunnerStatus{
+	if err := s.ReplaceStatuses(rec(gone), []dynamic.RunnerStatus{
 		{UUID: runner, Kind: `tester`, Name: `beat`, Error: `no`},
 	}); err != nil {
 		t.Fatalf("failed to report from %v: %v", gone, err)
 	}
-	if err := s.ReplaceStatuses(stays, []dynamic.RunnerStatus{
+	if err := s.ReplaceStatuses(rec(stays), []dynamic.RunnerStatus{
 		{UUID: runner, Kind: `tester`, Name: `beat`},
 	}); err != nil {
 		t.Fatalf("failed to report from %v: %v", stays, err)
@@ -667,14 +694,20 @@ func testStoreForgetIngester(t *testing.T, s Store) {
 		t.Fatalf("failed to forget %v: %v", gone, err)
 	}
 
-	// the ingester record: removed, or kept and advertising nothing
+	// forgetting it again finds nothing: with its records gone it is as unknown as a UUID
+	// that never connected, and a REST layer answers both the same way
+	if err := s.ForgetIngester(gone); !errors.Is(err, ErrNotFound) {
+		t.Errorf("forgetting an ingester a second time returned %v, want %v", err, ErrNotFound)
+	}
+
+	// the ingester record: removed, so a forgotten ingester is not listed at all
 	for _, ing := range mustIngesters(t, s) {
-		if ing.UUID == gone && len(ing.Kinds) != 0 {
-			t.Errorf("the forgotten ingester is still listed advertising %v", ing.Kinds)
+		if ing.UUID == gone {
+			t.Errorf("the forgotten ingester is still listed, advertising %v", ing.Kinds)
 		}
 	}
 	// its registrations, both through the per-ingester view and the catalog
-	if kinds, err := s.IngesterKinds(gone); err != nil {
+	if kinds, err := s.IngesterKinds(rec(gone)); err != nil {
 		t.Errorf("failed to read the kinds of a forgotten ingester: %v", err)
 	} else if len(kinds) != 0 {
 		t.Errorf("the forgotten ingester still advertises %d kinds", len(kinds))
@@ -695,7 +728,7 @@ func testStoreForgetIngester(t *testing.T, s Store) {
 	}
 
 	// nothing belonging to the other ingester was touched
-	if kinds, err := s.IngesterKinds(stays); err != nil {
+	if kinds, err := s.IngesterKinds(rec(stays)); err != nil {
 		t.Errorf("failed to read the surviving ingester's kinds: %v", err)
 	} else if len(kinds) != 1 || kinds[0].Kind != `tester` {
 		t.Errorf("the surviving ingester now advertises %v", kindNames(kinds))
@@ -735,7 +768,7 @@ func testStoreForgetIngesterOrphans(t *testing.T, s Store) {
 	// reporting from a UUID that never registered is how an orphan is made through the
 	// interface itself
 	orphan, runner := mustUUID(t), mustUUID(t)
-	if err := s.ReplaceStatuses(orphan, []dynamic.RunnerStatus{
+	if err := s.ReplaceStatuses(rec(orphan), []dynamic.RunnerStatus{
 		{UUID: runner, Kind: `tester`, Name: `beat`, Error: `stranded`},
 	}); err != nil {
 		t.Fatalf("failed to report from an unregistered ingester: %v", err)
@@ -759,13 +792,13 @@ func testStoreForgetIngesterOrphans(t *testing.T, s Store) {
 // again without anyone editing it.
 func testStoreForgetIngesterThenReRegister(t *testing.T, s Store) {
 	id := mustUUID(t)
-	if err := s.ReplaceKinds(id, `hosted`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err != nil {
+	if err := s.ReplaceKinds(rec(id), `hosted`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err != nil {
 		t.Fatalf("failed to register: %v", err)
 	}
 	if err := s.ForgetIngester(id); err != nil {
 		t.Fatalf("failed to forget: %v", err)
 	}
-	if err := s.ReplaceKinds(id, `hosted`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err != nil {
+	if err := s.ReplaceKinds(rec(id), `hosted`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err != nil {
 		t.Fatalf("a forgotten ingester could not register again: %v", err)
 	}
 	ings := mustIngesters(t, s)
@@ -777,6 +810,225 @@ func testStoreForgetIngesterThenReRegister(t *testing.T, s Store) {
 	}
 	if _, err := s.Kind(`tester`); err != nil {
 		t.Errorf("the kind did not come back into the catalog: %v", err)
+	}
+}
+
+// testStoreRecordsPerCredential is the reason IngesterKey exists. One UUID registered under
+// two credentials is two records: replacing one never touches the other, and both are
+// listed, each with its own credential, class and kinds. A store that filed by UUID alone
+// would let a holder of one credential wipe what an ingester on another registered by
+// stating its UUID.
+func testStoreRecordsPerCredential(t *testing.T, s Store) {
+	id, other := mustUUID(t), mustUUID(t)
+	a, b := IngesterKey{UUID: id, Credential: suiteCredential}, IngesterKey{UUID: id, Credential: other}
+	if err := s.ReplaceKinds(a, `hosted`, []dynamic.RunnerDefinition{kindDef(`tester`), kindDef(`sqs`)}); err != nil {
+		t.Fatalf("failed to register under the first credential: %v", err)
+	}
+	if err := s.ReplaceKinds(b, `http`, []dynamic.RunnerDefinition{kindDef(`okta`)}); err != nil {
+		t.Fatalf("failed to register under the second credential: %v", err)
+	}
+
+	if kinds, err := s.IngesterKinds(a); err != nil {
+		t.Fatalf("failed to read the first record's kinds: %v", err)
+	} else if got := kindNames(kinds); len(got) != 2 || got[`tester`] != 1 || got[`sqs`] != 1 {
+		t.Errorf("registering under another credential changed the first record's kinds to %v", got)
+	}
+	if kinds, err := s.IngesterKinds(b); err != nil {
+		t.Fatalf("failed to read the second record's kinds: %v", err)
+	} else if got := kindNames(kinds); len(got) != 1 || got[`okta`] != 1 {
+		t.Errorf("the second record has kinds %v, want [okta]", got)
+	}
+	// a credential the UUID never registered under has nothing, whatever the UUID has
+	// registered elsewhere
+	if kinds, err := s.IngesterKinds(IngesterKey{UUID: id, Credential: mustUUID(t)}); err != nil {
+		t.Fatalf("failed to read a record that does not exist: %v", err)
+	} else if len(kinds) != 0 {
+		t.Errorf("a credential the UUID never registered under has kinds %v", kindNames(kinds))
+	}
+
+	ings := mustIngesters(t, s)
+	if len(ings) != 2 {
+		t.Fatalf("one UUID under two credentials lists %d ingesters, want 2", len(ings))
+	}
+	byCred := map[uuid.UUID]Ingester{}
+	for _, ing := range ings {
+		if ing.UUID != id {
+			t.Errorf("listed ingester %v, want %v", ing.UUID, id)
+		}
+		byCred[ing.Credential] = ing
+	}
+	if ing, ok := byCred[suiteCredential]; !ok {
+		t.Error("the record under the first credential is not listed")
+	} else if ing.Class != `hosted` || len(ing.Kinds) != 2 {
+		t.Errorf("the first record lists class %q and kinds %v, want hosted and [sqs tester]", ing.Class, ing.Kinds)
+	}
+	if ing, ok := byCred[other]; !ok {
+		t.Error("the record under the second credential is not listed")
+	} else if ing.Class != `http` || len(ing.Kinds) != 1 || ing.Kinds[0] != `okta` {
+		t.Errorf("the second record lists class %q and kinds %v, want http and [okta]", ing.Class, ing.Kinds)
+	}
+	if set := mustKindIngesters(t, s, `okta`); len(set) != 1 || set[0].Credential != other {
+		t.Errorf("okta is offered on %v, want only the second record", set)
+	}
+
+	// replacing one record with nothing leaves the other as it was
+	if err := s.ReplaceKinds(b, `http`, nil); err != nil {
+		t.Fatalf("failed to empty the second record: %v", err)
+	}
+	if kinds, err := s.IngesterKinds(a); err != nil {
+		t.Fatalf("failed to read the first record's kinds: %v", err)
+	} else if len(kinds) != 2 {
+		t.Errorf("emptying the second record left the first with %v", kindNames(kinds))
+	}
+}
+
+// testStoreStatusesPerCredential is the same rule on the status path. A report replaces
+// its own record's rows and no other's, and every row says which credential it came in on.
+func testStoreStatusesPerCredential(t *testing.T, s Store) {
+	id, other, runner := mustUUID(t), mustUUID(t), mustUUID(t)
+	a, b := IngesterKey{UUID: id, Credential: suiteCredential}, IngesterKey{UUID: id, Credential: other}
+	if err := s.ReplaceStatuses(a, []dynamic.RunnerStatus{
+		{UUID: runner, Kind: `tester`, Name: `one`, Error: `broken`},
+	}); err != nil {
+		t.Fatalf("failed to report under the first credential: %v", err)
+	}
+	// an empty report under the second credential is that record's complete set, nothing,
+	// and must not clear the first record's row
+	if err := s.ReplaceStatuses(b, nil); err != nil {
+		t.Fatalf("failed to report under the second credential: %v", err)
+	}
+	rows, err := s.RunnerStatuses(runner)
+	if err != nil {
+		t.Fatalf("failed to read the runner's statuses: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("the runner has %d status rows, want the first record's one", len(rows))
+	} else if rows[0].Credential != suiteCredential || rows[0].Ingester != id || rows[0].Error != `broken` {
+		t.Errorf("the surviving row is %+v, want the first record's failure", rows[0])
+	}
+
+	if err = s.ReplaceStatuses(b, []dynamic.RunnerStatus{{UUID: runner, Kind: `tester`, Name: `one`}}); err != nil {
+		t.Fatalf("failed to report under the second credential: %v", err)
+	}
+	rows, err = s.RunnerStatuses(runner)
+	if err != nil {
+		t.Fatalf("failed to read the runner's statuses: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("one UUID reporting under two credentials left %d rows, want 2", len(rows))
+	}
+	for _, row := range rows {
+		switch row.Credential {
+		case suiteCredential:
+			if row.OK() {
+				t.Error("the second credential's clean report cleared the first record's failure")
+			}
+		case other:
+			if !row.OK() {
+				t.Errorf("the second record's row says %q, it reported clean", row.Error)
+			}
+		default:
+			t.Errorf("a row is filed under credential %v, which nothing reported under", row.Credential)
+		}
+	}
+
+	if err = s.ReplaceStatuses(IngesterKey{UUID: id}, nil); err == nil {
+		t.Error("a status report with a nil credential was accepted")
+	}
+}
+
+// testStoreForgetIngesterEveryCredential covers the management side speaking in UUIDs.
+// Forgetting a UUID forgets its record under every credential, and nobody else's.
+func testStoreForgetIngesterEveryCredential(t *testing.T, s Store) {
+	id, stays, other, runner := mustUUID(t), mustUUID(t), mustUUID(t), mustUUID(t)
+	for _, k := range []IngesterKey{{UUID: id, Credential: suiteCredential}, {UUID: id, Credential: other}, {UUID: stays, Credential: other}} {
+		if err := s.ReplaceKinds(k, `hosted`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err != nil {
+			t.Fatalf("failed to register %+v: %v", k, err)
+		}
+		if err := s.ReplaceStatuses(k, []dynamic.RunnerStatus{{UUID: runner, Kind: `tester`, Name: `one`}}); err != nil {
+			t.Fatalf("failed to report under %+v: %v", k, err)
+		}
+	}
+	if err := s.ForgetIngester(id); err != nil {
+		t.Fatalf("failed to forget: %v", err)
+	}
+	for _, ing := range mustIngesters(t, s) {
+		if ing.UUID == id {
+			t.Errorf("the forgotten UUID is still listed under %v", ing.Credential)
+		}
+	}
+	for _, cred := range []uuid.UUID{suiteCredential, other} {
+		if kinds, err := s.IngesterKinds(IngesterKey{UUID: id, Credential: cred}); err != nil {
+			t.Fatalf("failed to read kinds: %v", err)
+		} else if len(kinds) != 0 {
+			t.Errorf("the forgotten UUID still has kinds %v under %v", kindNames(kinds), cred)
+		}
+	}
+	for _, row := range mustStatuses(t, s) {
+		if row.Ingester == id {
+			t.Errorf("a status of the forgotten UUID survived under %v", row.Credential)
+		}
+	}
+	if kinds, err := s.IngesterKinds(IngesterKey{UUID: stays, Credential: other}); err != nil {
+		t.Fatalf("failed to read kinds: %v", err)
+	} else if len(kinds) != 1 {
+		t.Errorf("forgetting one UUID took another's kinds, it has %v", kindNames(kinds))
+	}
+	if _, ok := statusOf(t, s, runner, stays); !ok {
+		t.Error("forgetting one UUID took another's status")
+	}
+}
+
+// testStoreForgetCredential covers a deleted credential. Every record filed under it goes,
+// with its kinds and statuses, and the same UUID's record under another credential stays.
+func testStoreForgetCredential(t *testing.T, s Store) {
+	id, gone, runner := mustUUID(t), mustUUID(t), mustUUID(t)
+	keep, drop := IngesterKey{UUID: id, Credential: suiteCredential}, IngesterKey{UUID: id, Credential: gone}
+	for _, k := range []IngesterKey{keep, drop} {
+		if err := s.ReplaceKinds(k, `hosted`, []dynamic.RunnerDefinition{kindDef(`tester`)}); err != nil {
+			t.Fatalf("failed to register %+v: %v", k, err)
+		}
+		if err := s.ReplaceStatuses(k, []dynamic.RunnerStatus{{UUID: runner, Kind: `tester`, Name: `one`}}); err != nil {
+			t.Fatalf("failed to report under %+v: %v", k, err)
+		}
+	}
+	if err := s.ForgetCredential(gone); err != nil {
+		t.Fatalf("failed to forget the credential: %v", err)
+	}
+	if kinds, err := s.IngesterKinds(drop); err != nil {
+		t.Fatalf("failed to read kinds: %v", err)
+	} else if len(kinds) != 0 {
+		t.Errorf("the forgotten credential's record still has kinds %v", kindNames(kinds))
+	}
+	for _, ing := range mustIngesters(t, s) {
+		if ing.Credential == gone {
+			t.Errorf("an ingester is still listed under the forgotten credential: %+v", ing)
+		}
+	}
+	for _, ing := range mustKindIngesters(t, s, `tester`) {
+		if ing.Credential == gone {
+			t.Error("the forgotten credential's record is still offered as a pin target")
+		}
+	}
+	rows, err := s.RunnerStatuses(runner)
+	if err != nil {
+		t.Fatalf("failed to read statuses: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Credential != suiteCredential {
+		t.Errorf("after forgetting a credential the runner has rows %+v, want only the other credential's", rows)
+	}
+	if kinds, err := s.IngesterKinds(keep); err != nil {
+		t.Fatalf("failed to read kinds: %v", err)
+	} else if len(kinds) != 1 {
+		t.Errorf("forgetting a credential took the same UUID's kinds under another, it has %v", kindNames(kinds))
+	}
+
+	// nothing filed under it is not an error, the credential may never have been used
+	if err = s.ForgetCredential(mustUUID(t)); err != nil {
+		t.Errorf("forgetting a credential nothing was filed under failed: %v", err)
+	}
+	if err = s.ForgetCredential(uuid.Nil()); err == nil {
+		t.Error("forgetting the nil credential was accepted")
 	}
 }
 

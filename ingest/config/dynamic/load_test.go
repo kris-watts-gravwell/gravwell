@@ -46,9 +46,9 @@ func writeConf(t *testing.T, dir, kind, name string, id uuid.UUID, body string) 
 func newLoadManager(t *testing.T, dir string) *DynamicConfigManager {
 	t.Helper()
 	m, err := NewDynamicConfigManager(context.TODO(), Config{
-		Webserver:  []string{`http://127.0.0.1:1`},
-		Auth_Token: `token`,
-		Storage:    dir,
+		Webserver:       []string{`http://127.0.0.1:1`},
+		Credential_File: testCredentialFile(t),
+		Storage:         dir,
 	}, uuid.New(), nil)
 	if err != nil {
 		t.Fatal(err)

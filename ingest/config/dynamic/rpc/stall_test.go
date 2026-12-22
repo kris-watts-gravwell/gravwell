@@ -10,7 +10,9 @@ package rpc
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -90,7 +92,7 @@ func TestDialGivesUpOnASilentEndpoint(t *testing.T) {
 	ctx, cf := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cf()
 	start := time.Now()
-	_, err = Dial(ctx, ClientConfig{Webserver: `http://` + ln.Addr().String(), Token: testToken, ID: uuid.New(), PingInterval: -1})
+	_, err = Dial(ctx, ClientConfig{Webserver: `http://` + ln.Addr().String(), Credential: testCredential, ID: uuid.New(), PingInterval: -1})
 	if err == nil {
 		t.Fatal("dialed a silent endpoint")
 	}
@@ -100,19 +102,69 @@ func TestDialGivesUpOnASilentEndpoint(t *testing.T) {
 }
 
 // TestServerRefusesAnOversizedHello covers the hello, which the server reads before the
-// peer has proven anything.  It is a few hundred bytes, so the server reads no more than
+// peer has proven anything.  It is under two kilobytes, so the server reads no more than
 // the handshake limit of one rather than buffering a configuration sized message.
+//
+// The hello says nothing about the client any more, so the only fields with any room in
+// them are the key shares.  A share that is simply too long would be refused for being a
+// bad share whether or not there was a limit, so the case that shows the limit is the
+// last one: a hello that is valid in every respect and only padded, which a server with
+// no limit would answer with a signed challenge.
 func TestServerRefusesAnOversizedHello(t *testing.T) {
 	h := newHarness(t, nil)
-	conn := rawDial(t, h.srv)
 	cnonce, _ := newNonce()
-	hello := clientHello{Version: ProtocolVersion, Nonce: cnonce, ID: uuid.New(), Class: strings.Repeat(`x`, handshakeMaxPayload)}
-	if err := websocket.JSON.Send(conn, hello); err != nil {
-		return // the server may already have hung up
+	_, share, err := newClientShare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// base64 decoding skips newlines, so a share padded with them decodes to the same
+	// share.  The message is hand written because the encoder would not produce it.
+	padded := func(pad int) string {
+		return fmt.Sprintf(`{"Version":%d,"Nonce":%q,"Share":{"X25519":%q,"MLKEM":"%s%s"}}`,
+			ProtocolVersion, base64.StdEncoding.EncodeToString(cnonce),
+			base64.StdEncoding.EncodeToString(share.X25519),
+			strings.Repeat(`\n`, pad), base64.StdEncoding.EncodeToString(share.MLKEM))
+	}
+	marshal := func(hello clientHello) string {
+		b, err := json.Marshal(hello)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	// the control: the padded form is a hello the server answers when it fits, so the
+	// refusals below are about size and nothing else
+	conn := rawDial(t, h.srv)
+	if err = websocket.Message.Send(conn, padded(16)); err != nil {
+		t.Fatal(err)
 	}
 	var sc serverChallenge
-	if err := websocket.JSON.Receive(conn, &sc); err == nil && len(sc.Proof) > 0 {
-		t.Fatal("the server answered an oversized hello with a proof")
+	if err = websocket.JSON.Receive(conn, &sc); err != nil || len(sc.Signature) == 0 {
+		t.Fatalf("a padded hello inside the limit was not answered, the cases below prove nothing: %v", err)
+	}
+	conn.Close()
+
+	big := make([]byte, handshakeMaxPayload)
+	for _, tc := range []struct {
+		name  string
+		hello string
+	}{
+		{`an oversized X25519 share`, marshal(clientHello{Version: ProtocolVersion, Nonce: cnonce, Share: keyShare{X25519: big, MLKEM: share.MLKEM}})},
+		{`an oversized ML-KEM share`, marshal(clientHello{Version: ProtocolVersion, Nonce: cnonce, Share: keyShare{X25519: share.X25519, MLKEM: big}})},
+		{`a valid hello padded past the limit`, padded(handshakeMaxPayload)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.hello) <= handshakeMaxPayload {
+				t.Fatalf("the hello is %d bytes, which is not oversized", len(tc.hello))
+			}
+			conn := rawDial(t, h.srv)
+			defer conn.Close()
+			if err := websocket.Message.Send(conn, tc.hello); err != nil {
+				return // the server may already have hung up
+			}
+			expectNoChallenge(t, conn)
+		})
 	}
 }
 
@@ -120,7 +172,7 @@ func TestServerRefusesAnOversizedHello(t *testing.T) {
 // middleware that wraps the response writer, either of which cannot hand the connection
 // over.  It gets an error status rather than a panic inside the websocket library.
 func TestServerRefusesAnUpgradeItCannotTakeOver(t *testing.T) {
-	s, err := NewServer(ServerConfig{Token: testToken, AuthRateWindow: -1})
+	s, err := NewServer(ServerConfig{Identity: testIdentity, AuthRateWindow: -1})
 	if err != nil {
 		t.Fatal(err)
 	}

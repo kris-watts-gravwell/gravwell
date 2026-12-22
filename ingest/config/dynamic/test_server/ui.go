@@ -33,13 +33,14 @@ var assets embed.FS
 
 // refreshLists tells the page which fragments to re-fetch after a change, the small
 // stand in for htmx in assets/hx.js acts on it the way real htmx acts on HX-Trigger.
-const refreshLists = `#kinds,#runners`
+const refreshLists = `#kinds,#runners,#credentials`
 
 // UI serves the HTML interface.  Every response is a fragment of HTML rendered on the
 // server, the page holds no state of its own.
 type UI struct {
 	api   *server.API
 	store *Store
+	creds *Credentials
 	lgr   *log.Logger
 	tpl   *template.Template
 }
@@ -61,7 +62,7 @@ func domID(name string) string {
 	return sb.String()
 }
 
-func NewUI(api *server.API, store *Store, lgr *log.Logger) (u *UI, err error) {
+func NewUI(api *server.API, store *Store, creds *Credentials, lgr *log.Logger) (u *UI, err error) {
 	if lgr == nil {
 		lgr = log.NewDiscardLogger()
 	}
@@ -69,7 +70,7 @@ func NewUI(api *server.API, store *Store, lgr *log.Logger) (u *UI, err error) {
 	if tpl, err = template.New(`index.html`).Funcs(template.FuncMap{`domid`: domID}).ParseFS(assets, `assets/index.html`); err != nil {
 		return nil, fmt.Errorf("failed to parse templates %w", err)
 	}
-	return &UI{api: api, store: store, lgr: lgr, tpl: tpl}, nil
+	return &UI{api: api, store: store, creds: creds, lgr: lgr, tpl: tpl}, nil
 }
 
 // Register mounts every UI route on a mux.
@@ -93,6 +94,12 @@ func (u *UI) Register(mux *http.ServeMux) {
 	mux.HandleFunc(`GET /ui/unmanaged`, u.unmanagedRunner)
 	mux.HandleFunc(`POST /ui/save`, u.save)
 	mux.HandleFunc(`POST /ui/delete`, u.del)
+	mux.HandleFunc(`GET /ui/credentials`, u.credentials)
+	mux.HandleFunc(`POST /ui/credentials/create`, u.credentialCreate)
+	mux.HandleFunc(`POST /ui/credentials/regenerate`, u.credentialRegenerate)
+	mux.HandleFunc(`POST /ui/credentials/revoke`, u.credentialRevoke)
+	mux.HandleFunc(`POST /ui/credentials/delete`, u.credentialDelete)
+	mux.HandleFunc(`GET /ui/authority.pem`, u.authorityPEM)
 }
 
 // runnerView is a configured runner as the list draws it: what it is, and what the
@@ -168,14 +175,15 @@ func versionOf(md *dynamic.RunnerMetadata) string {
 // silence from a machine that is meant to be running something is a fact worth seeing,
 // and it is the only thing there is to see while a fleet is offline.
 type statusView struct {
-	Ingester  string
-	Class     string
-	State     string // ok, bad, or unknown when nothing has been reported
-	Error     string
-	Since     string
-	Updated   string
-	Reported  bool
-	Connected bool
+	Ingester   string
+	Credential string // the name of the credential the row was reported or registered under
+	Class      string
+	State      string // ok, bad, or unknown when nothing has been reported
+	Error      string
+	Since      string
+	Updated    string
+	Reported   bool
+	Connected  bool
 }
 
 // taskedTo is every ingester the server knows of that this runner is meant for.
@@ -188,10 +196,12 @@ type statusView struct {
 //
 // The rule is dynamic.RunnerQuery.Matches, the same one the ingester's own poll uses, so
 // what the interface says a runner is tasked to is what the ingester would actually be
-// handed.
-func taskedTo(rd dynamic.RunnerDefinition, known []server.Ingester) (r []server.Ingester) {
+// handed.  That includes the credential: known is ingester records, each filed under the
+// credential it registered with, and a record is tasked with a runner only if that is the
+// credential the runner is bound to.
+func (u *UI) taskedTo(rd dynamic.RunnerDefinition, known []server.Ingester) (r []server.Ingester) {
 	for _, ing := range known {
-		q := dynamic.RunnerQuery{ID: ing.UUID, Class: ing.Class, Kinds: ing.Kinds}
+		q := dynamic.RunnerQuery{ID: ing.UUID, Class: ing.Class, Kinds: ing.Kinds, CredentialID: ing.Credential}
 		if q.Matches(rd) {
 			r = append(r, ing)
 		}
@@ -309,6 +319,34 @@ type formView struct {
 	Classes []classView
 	// OtherClasses holds classes typed in by hand that are not in the known list.
 	OtherClasses string
+
+	// Credentials are the credentials a runner can be bound to, with the one this runner
+	// is bound to selected.
+	Credentials []credentialChoice
+}
+
+// credentialChoice is one entry in the runner form's credential picker.
+type credentialChoice struct {
+	ID       string
+	Name     string
+	Revoked  bool
+	Selected bool
+}
+
+// credentialChoices lists every credential for the picker.  A runner bound to one that
+// has since been deleted keeps showing it, marked, rather than silently changing which
+// credential the form would save.
+func (u *UI) credentialChoices(selected uuid.UUID) (r []credentialChoice) {
+	var found bool
+	for _, rec := range u.creds.List() {
+		sel := rec.ID == selected
+		found = found || sel
+		r = append(r, credentialChoice{ID: rec.ID.String(), Name: rec.Name, Revoked: rec.Revoked(), Selected: sel})
+	}
+	if selected != uuid.Nil() && !found {
+		r = append(r, credentialChoice{ID: selected.String(), Name: `deleted credential ` + selected.String(), Revoked: true, Selected: true})
+	}
+	return
 }
 
 type targetView struct {
@@ -411,7 +449,7 @@ func (u *UI) runners(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]runnerView, 0, len(runners))
 	for _, rd := range runners {
-		tasked := taskedTo(rd, known)
+		tasked := u.taskedTo(rd, known)
 		state, detail := rollUp(byRunner[rd.UUID], len(tasked), countLive(tasked, live))
 		rv := runnerView{
 			UUID:   rd.UUID.String(),
@@ -548,20 +586,30 @@ func (u *UI) unmanagedRunner(w http.ResponseWriter, r *http.Request) {
 	u.render(w, `unmanaged`, uv)
 }
 
-// connectedSet is the ingesters with a session right now, for telling a live report from
-// the last thing a machine said before it went away.
-func (u *UI) connectedSet() map[uuid.UUID]bool {
-	live := map[uuid.UUID]bool{}
+// connectedSet is the ingester records with a session right now, for telling a live report
+// from the last thing a machine said before it went away.  By record rather than by UUID:
+// a UUID connected on one credential says nothing about its record on another.
+func (u *UI) connectedSet() map[server.IngesterKey]bool {
+	live := map[server.IngesterKey]bool{}
 	for _, s := range u.api.Connected() {
-		live[s.ID()] = true
+		live[server.SessionKey(s)] = true
 	}
 	return live
 }
 
+// credentialNames is every credential's name, by ID.
+func (u *UI) credentialNames() map[uuid.UUID]string {
+	names := map[uuid.UUID]string{}
+	for _, rec := range u.creds.List() {
+		names[rec.ID] = rec.Name
+	}
+	return names
+}
+
 // countLive is how many of a set are currently connected.
-func countLive(set []server.Ingester, live map[uuid.UUID]bool) (n int) {
+func countLive(set []server.Ingester, live map[server.IngesterKey]bool) (n int) {
 	for _, ing := range set {
-		if live[ing.UUID] {
+		if live[ing.Key()] {
 			n++
 		}
 	}
@@ -589,25 +637,27 @@ func (u *UI) runnerStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	// the class an ingester authenticated with is worth showing next to its UUID, it is
 	// usually the thing an operator actually recognizes
-	classes := map[uuid.UUID]string{}
+	classes := map[server.IngesterKey]string{}
 	for _, ing := range known {
-		classes[ing.UUID] = ing.Class
+		classes[ing.Key()] = ing.Class
 	}
 	live := u.connectedSet()
+	names := u.credentialNames()
 
 	out := make([]statusView, 0, len(rows))
-	reported := map[uuid.UUID]bool{}
+	reported := map[server.IngesterKey]bool{}
 	for _, row := range rows {
-		reported[row.Ingester] = true
+		reported[row.Key()] = true
 		sv := statusView{
-			Ingester:  row.Ingester.String(),
-			Class:     classes[row.Ingester],
-			State:     stateOK,
-			Error:     row.Error,
-			Since:     ago(row.Since),
-			Updated:   ago(row.Updated),
-			Reported:  true,
-			Connected: live[row.Ingester],
+			Ingester:   row.Ingester.String(),
+			Credential: names[row.Credential],
+			Class:      classes[row.Key()],
+			State:      stateOK,
+			Error:      row.Error,
+			Since:      ago(row.Since),
+			Updated:    ago(row.Updated),
+			Reported:   true,
+			Connected:  live[row.Key()],
 		}
 		if !row.OK() {
 			sv.State = stateBad
@@ -620,17 +670,18 @@ func (u *UI) runnerStatus(w http.ResponseWriter, r *http.Request) {
 	// assignment and the registrations are both on disk, so the set can be worked out with
 	// nothing connected at all.
 	if rd, rerr := u.store.Runner(id); rerr == nil {
-		for _, ing := range taskedTo(rd, known) {
-			if reported[ing.UUID] {
+		for _, ing := range u.taskedTo(rd, known) {
+			if reported[ing.Key()] {
 				continue
 			}
 			out = append(out, statusView{
-				Ingester:  ing.UUID.String(),
-				Class:     ing.Class,
-				State:     stateUnknown,
-				Since:     ago(ing.LastSeen),
-				Updated:   `never`,
-				Connected: live[ing.UUID],
+				Ingester:   ing.UUID.String(),
+				Credential: names[ing.Credential],
+				Class:      ing.Class,
+				State:      stateUnknown,
+				Since:      ago(ing.LastSeen),
+				Updated:    `never`,
+				Connected:  live[ing.Key()],
 			})
 		}
 	}
@@ -659,30 +710,35 @@ func (u *UI) ingesters(w http.ResponseWriter, r *http.Request) {
 		u.fail(w, err)
 		return
 	}
-	tasked := map[uuid.UUID]int{}
+	tasked := map[server.IngesterKey]int{}
 	for _, rd := range runners {
-		for _, ing := range taskedTo(rd, known) {
-			tasked[ing.UUID]++
+		for _, ing := range u.taskedTo(rd, known) {
+			tasked[ing.Key()]++
 		}
 	}
 
+	// one row per record, so a UUID stated under two credentials is two rows, each with
+	// what was registered under that credential
 	type row struct {
-		UUID      string
-		Class     string
-		Kinds     string
-		Tasked    int
-		Connected bool
-		LastSeen  string
+		UUID       string
+		Class      string
+		Kinds      string
+		Credential string // the name of the credential this record is filed under
+		Tasked     int
+		Connected  bool
+		LastSeen   string
 	}
+	names := u.credentialNames()
 	out := make([]row, 0, len(known))
 	for _, ing := range known {
 		out = append(out, row{
-			UUID:      ing.UUID.String(),
-			Class:     ing.Class,
-			Kinds:     strings.Join(ing.Kinds, `, `),
-			Tasked:    tasked[ing.UUID],
-			Connected: live[ing.UUID],
-			LastSeen:  ing.LastSeen.Format(time.RFC3339),
+			UUID:       ing.UUID.String(),
+			Class:      ing.Class,
+			Kinds:      strings.Join(ing.Kinds, `, `),
+			Credential: names[ing.Credential],
+			Tasked:     tasked[ing.Key()],
+			Connected:  live[ing.Key()],
+			LastSeen:   ing.LastSeen.Format(time.RFC3339),
 		})
 	}
 	u.render(w, `ingesters`, out)
@@ -715,8 +771,13 @@ func (u *UI) assignmentView(kind string, cur *dynamic.RunnerDefinition) (targets
 		}
 	}
 
+	// a pin names a UUID, not a record, so a UUID registered under two credentials is one
+	// target.  known is newest first, so the class and kinds shown are its latest.
 	seen := map[uuid.UUID]bool{}
 	for _, ing := range known {
+		if seen[ing.UUID] {
+			continue
+		}
 		seen[ing.UUID] = true
 		targets = append(targets, targetView{
 			UUID:     ing.UUID.String(),
@@ -776,6 +837,7 @@ func (u *UI) newRunner(w http.ResponseWriter, r *http.Request) {
 		Targets:      targets,
 		Classes:      classes,
 		OtherClasses: other,
+		Credentials:  u.credentialChoices(uuid.Nil()),
 	}
 	u.describe(&fv, proto)
 	u.render(w, `form`, fv)
@@ -819,6 +881,7 @@ func (u *UI) renderEdit(w http.ResponseWriter, cur dynamic.RunnerDefinition) {
 		Targets:      targets,
 		Classes:      classes,
 		OtherClasses: other,
+		Credentials:  u.credentialChoices(cur.CredentialID),
 	}
 	u.describe(&fv, proto)
 	u.render(w, `form`, fv)
@@ -873,13 +936,25 @@ func (u *UI) save(w http.ResponseWriter, r *http.Request) {
 		u.fail(w, fmt.Errorf("%s is a singleton: each configuration must be assigned to exactly one ingester", proto.Kind))
 		return
 	}
+	// every runner is bound to one credential, and only ingesters that connected with it
+	// are handed the runner.  One bound to nothing would be saved and reach nobody, so it
+	// is refused here where the operator can see why.
+	credID, err := uuid.Parse(r.Form.Get(`credential`))
+	if err != nil {
+		u.fail(w, fmt.Errorf("pick the credential this runner is bound to"))
+		return
+	} else if _, err = u.creds.Get(credID); err != nil {
+		u.fail(w, fmt.Errorf("the credential this runner names does not exist"))
+		return
+	}
 	rd := dynamic.RunnerDefinition{
-		Kind:      proto.Kind,
-		Name:      name,
-		UUID:      id,
-		Singleton: proto.Singleton,
-		Variables: vars,
-		Assigned:  assigned,
+		Kind:         proto.Kind,
+		Name:         name,
+		UUID:         id,
+		Singleton:    proto.Singleton,
+		Variables:    vars,
+		Assigned:     assigned,
+		CredentialID: credID,
 	}
 	// render it the way the ingester will, so a config that cannot be written as an INI
 	// is refused here rather than failing at the far end
@@ -920,6 +995,7 @@ func (u *UI) save(w http.ResponseWriter, r *http.Request) {
 		Targets:      targets,
 		Classes:      classes,
 		OtherClasses: other,
+		Credentials:  u.credentialChoices(rd.CredentialID),
 		Note:         n,
 	}
 	u.describe(&fv, proto)

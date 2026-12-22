@@ -9,12 +9,15 @@
 package rpc
 
 import (
-	"crypto/hmac"
+	"crypto/rand"
+	"crypto/x509"
+	"fmt"
 	"math"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/identity"
 	"github.com/gravwell/gravwell/v4/ingest/log"
 	"golang.org/x/net/websocket"
 )
@@ -32,9 +35,19 @@ const (
 
 // ServerConfig configures the route handler.
 type ServerConfig struct {
-	// Token is the shared secret.  REQUIRED.  It is never transmitted, see the package
-	// documentation for what that does and does not buy.
-	Token string
+	// Identity is this webserver's key and certificate, issued by the ingester
+	// certificate authority, with that authority's certificate as its Roots.  REQUIRED.
+	// The certificate is what the server proves itself to clients with, and the Roots are
+	// what a client's credential has to chain to.
+	Identity *identity.Credential
+
+	// VerifyPeer is asked about every client whose certificate and signature have
+	// checked out, before it is accepted.  Optional, but a server without it accepts any
+	// credential its authority ever issued: this is where the application says whether
+	// the certificate is still the current one for its credential and whether that
+	// credential has been revoked.  A non nil error refuses the client, which is told
+	// only that authentication failed.
+	VerifyPeer func(Peer) error
 
 	// Handlers are the methods this server exposes to clients.  Optional, a server that
 	// only makes calls out to its clients can leave it nil.
@@ -104,11 +117,14 @@ type Server struct {
 }
 
 // NewServer builds the route handler.  It fails only on a configuration that cannot
-// work, principally a missing token, because a server with no token would authenticate
-// everyone.
+// work, principally a missing or unusable identity, because a server with none could
+// neither prove itself nor tell whose credentials to accept.
 func NewServer(cfg ServerConfig) (s *Server, err error) {
-	if cfg.Token == `` {
-		err = ErrEmptyToken
+	if err = cfg.Identity.Validate(); err != nil {
+		err = fmt.Errorf("%w: %w", ErrNoIdentity, err)
+		return
+	} else if err = identity.VerifyServer(cfg.Identity.Certificate, cfg.Identity.Roots); err != nil {
+		err = fmt.Errorf("%w: %w", ErrNoIdentity, err)
 		return
 	}
 	if cfg.HandshakeTimeout <= 0 {
@@ -181,7 +197,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ws := websocket.Server{
 		// Origin is not the security boundary here and non browser clients do not send
-		// one, so accept whatever arrives and let the token handshake decide.
+		// one, so accept whatever arrives and let the certificate handshake decide.
 		Handshake: func(*websocket.Config, *http.Request) error { return nil },
 		Handler:   websocket.Handler(s.handle),
 	}
@@ -192,14 +208,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handle(conn *websocket.Conn) {
 	defer conn.Close()
 	// a small limit until the peer has authenticated, see handshakeMaxPayload
-	conn.MaxPayloadBytes = min(handshakeMaxPayload, s.cfg.MaxPayloadBytes)
+	conn.MaxPayloadBytes = handshakeMaxPayload
 
 	var remote string
 	if r := conn.Request(); r != nil {
 		remote = r.RemoteAddr
 	}
 
-	hello, keys, err := s.authenticate(conn)
+	peer, keys, err := s.authenticate(conn)
 	if err != nil {
 		// log at warn, a failed handshake is routine noise on an exposed port, but it is
 		// the only record of someone trying
@@ -209,32 +225,37 @@ func (s *Server) handle(conn *websocket.Conn) {
 	}
 	conn.MaxPayloadBytes = s.cfg.MaxPayloadBytes
 	s.lgr.Info("dynamic rpc client authenticated",
-		log.KV("remote", remote), log.KV("id", hello.ID), log.KV("class", hello.Class))
+		log.KV("remote", remote), log.KV("credential", peer.Credential),
+		log.KV("id", peer.ID), log.KV("class", peer.Class))
 
-	sess := newSession(conn, s.cfg.Handlers, s.lgr, hello.ID, hello.Class, keys,
+	sess := newSession(conn, s.cfg.Handlers, s.lgr, peer.ID, peer.Class, keys,
 		s.cfg.MaxInflight, s.cfg.IdleTimeout)
+	sess.credential, sess.fingerprint = peer.Credential, peer.Fingerprint
 	if s.cfg.OnSession != nil {
 		go s.cfg.OnSession(sess)
 	}
 	sess.serve() // blocks for the life of the connection, which is what holds ServeHTTP open
 
 	s.lgr.Info("dynamic rpc client disconnected",
-		log.KV("remote", remote), log.KV("id", hello.ID), log.KVErr(sess.Err()))
+		log.KV("remote", remote), log.KV("id", peer.ID), log.KVErr(sess.Err()))
 }
 
-// authenticate runs the server half of the challenge/response.
+// authenticate runs the server half of the handshake.
 //
-// The server proves first.  That means an unauthenticated peer can collect a server proof
-// just by connecting, which is the accepted tradeoff: it keeps a client that has been
-// pointed at an impostor from ever handing over a proof of its own, and the client is the
-// side that accepts configuration from whatever it is talking to.
-func (s *Server) authenticate(conn *websocket.Conn) (hello clientHello, keys sessionKeys, err error) {
+// The server proves first.  That means an unauthenticated peer costs the server a key
+// exchange and a signature just by connecting, which the throttle in front of this is
+// there to bound, and is the accepted tradeoff: it keeps a client that has been pointed
+// at an impostor from ever saying who it is, and the client is the side that accepts
+// configuration from whatever it is talking to.  Nothing the peer is sent helps it guess
+// anything, there is no shared secret here to guess.
+func (s *Server) authenticate(conn *websocket.Conn) (peer Peer, keys sessionKeys, err error) {
 	// one deadline covers the whole exchange, so a peer cannot stall between steps
 	if err = conn.SetDeadline(time.Now().Add(s.cfg.HandshakeTimeout)); err != nil {
 		return
 	}
 	defer conn.SetDeadline(time.Time{})
 
+	var hello clientHello
 	if err = websocket.JSON.Receive(conn, &hello); err != nil {
 		return
 	}
@@ -247,16 +268,29 @@ func (s *Server) authenticate(conn *websocket.Conn) (hello clientHello, keys ses
 		err = ErrBadNonce
 		return
 	}
+	ts := newTranscript()
+	ts.addHello(hello)
 
-	var snonce []byte
-	if snonce, err = newNonce(); err != nil {
+	sc := serverChallenge{Version: ProtocolVersion, Certificate: s.cfg.Identity.Certificate.Raw}
+	if sc.Nonce, err = newNonce(); err != nil {
 		s.reject(conn)
 		return
 	}
-	sc := serverChallenge{
-		Version: ProtocolVersion,
-		Nonce:   snonce,
-		Proof:   proof(s.cfg.Token, serverProofLabel, hello.Nonce, snonce, hello.ID, hello.Class),
+	var xs, ms []byte
+	if sc.Share, xs, ms, err = answerShare(hello.Share); err != nil {
+		s.reject(conn)
+		return
+	}
+	ts.addChallenge(sc)
+	challengeSum := ts.sum()
+	if sc.Signature, err = s.cfg.Identity.Key.Sign(rand.Reader, signed(serverSigLabel, challengeSum), nil); err != nil {
+		s.reject(conn)
+		return
+	}
+	var hk handshakeKeys
+	if hk, err = deriveKeys(xs, ms, challengeSum); err != nil {
+		s.reject(conn)
+		return
 	}
 	if err = websocket.JSON.Send(conn, sc); err != nil {
 		return
@@ -266,17 +300,53 @@ func (s *Server) authenticate(conn *websocket.Conn) (hello clientHello, keys ses
 	if err = websocket.JSON.Receive(conn, &cr); err != nil {
 		return
 	}
-	want := proof(s.cfg.Token, clientProofLabel, hello.Nonce, snonce, hello.ID, hello.Class)
-	if !hmac.Equal(want, cr.Proof) {
+	var ci clientIdentity
+	if err = openHandshake(hk.hsClient, cr.Sealed, challengeSum, &ci); err != nil {
 		s.reject(conn)
 		err = ErrAuthFailed
 		return
 	}
-	err = websocket.JSON.Send(conn, authResult{
-		OK:    true,
-		Proof: proof(s.cfg.Token, resultProofLabel, hello.Nonce, snonce, hello.ID, hello.Class),
-	})
-	keys = deriveKeys(s.cfg.Token, hello.Nonce, snonce, hello.ID, hello.Class, false)
+	if len(ci.Class) > maxClassLen {
+		s.reject(conn)
+		err = fmt.Errorf("%w: class is longer than %d bytes", ErrAuthFailed, maxClassLen)
+		return
+	}
+	var cert *x509.Certificate
+	if cert, err = x509.ParseCertificate(ci.Certificate); err != nil {
+		s.reject(conn)
+		err = fmt.Errorf("%w: the client certificate does not parse", ErrAuthFailed)
+		return
+	}
+	peer = Peer{ID: ci.ID, Class: ci.Class, Certificate: cert, Fingerprint: identity.Fingerprint(cert)}
+	if peer.Credential, err = identity.VerifyCredential(cert, s.cfg.Identity.Roots); err != nil {
+		s.reject(conn)
+		err = fmt.Errorf("%w: %w", ErrAuthFailed, err)
+		return
+	}
+	idSum := identitySum(challengeSum, sc.Signature, ci)
+	if err = verifySignature(cert, signed(clientSigLabel, idSum), ci.Signature); err != nil {
+		s.reject(conn)
+		err = fmt.Errorf("%w: the client does not hold its certificate's key", ErrAuthFailed)
+		return
+	}
+	// the credential is genuine, whether it is still welcome is the application's call
+	if s.cfg.VerifyPeer != nil {
+		if verr := s.cfg.VerifyPeer(peer); verr != nil {
+			s.reject(conn)
+			err = fmt.Errorf("%w: %w", ErrAuthFailed, verr)
+			return
+		}
+	}
+
+	res := authResult{OK: true}
+	if res.Sealed, err = sealHandshake(hk.hsServer, idSum, idSum); err != nil {
+		s.reject(conn)
+		return
+	}
+	if err = websocket.JSON.Send(conn, res); err != nil {
+		return
+	}
+	keys = hk.session(false)
 	return
 }
 

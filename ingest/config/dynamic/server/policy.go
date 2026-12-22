@@ -20,9 +20,9 @@ import (
 // because a second backend reimplementing either one by hand would get it subtly wrong and
 // nobody would notice for months.
 
-// MergeStatuses computes the rows that replace one ingester's current set.
+// MergeStatuses computes the rows that replace one ingester record's current set.
 //
-// existing is what the backend holds for that ingester, incoming is what it just reported,
+// existing is what the backend holds for that record, incoming is what it just reported,
 // now is the server's clock.  Since is carried forward while a row's error is unchanged, so
 // a row answers "how long has this been broken" and not just "is it broken now"; a
 // different error, or an error where there was none, restarts it.  Both stamps are the
@@ -36,7 +36,7 @@ import (
 // the merge out rather than the transaction is what lets a registry backend and a SQL one
 // share the rule without sharing a storage model.
 func MergeStatuses(existing []StatusRow, incoming []dynamic.RunnerStatus,
-	ingester uuid.UUID, now time.Time) []StatusRow {
+	key IngesterKey, now time.Time) []StatusRow {
 	// what is already held, so an unchanged state keeps its clock running
 	prior := make(map[uuid.UUID]StatusRow, len(existing))
 	for _, row := range existing {
@@ -49,19 +49,20 @@ func MergeStatuses(existing []StatusRow, incoming []dynamic.RunnerStatus,
 			continue
 		}
 		row := StatusRow{
-			Runner:   rs.UUID,
-			Ingester: ingester,
-			Kind:     rs.Kind,
-			Name:     rs.Name,
-			Error:    rs.Error,
-			Since:    now,
-			Updated:  now,
+			Runner:     rs.UUID,
+			Ingester:   key.UUID,
+			Credential: key.Credential,
+			Kind:       rs.Kind,
+			Name:       rs.Name,
+			Error:      rs.Error,
+			Since:      now,
+			Updated:    now,
 		}
 		if was, ok := prior[rs.UUID]; ok && was.Error == rs.Error {
 			row.Since = was.Since // same state as last time, the clock keeps running
 		}
 		// one row per runner: a report that names a runner twice keeps the last, rather
-		// than handing a backend keyed on (runner, ingester) two rows for one key
+		// than handing a backend keyed on (runner, ingester record) two rows for one key
 		if i, dup := seen[rs.UUID]; dup {
 			out[i] = row
 			continue

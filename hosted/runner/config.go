@@ -71,9 +71,9 @@ type cfgType struct {
 // dynamic.Config.Verify both take pointers and both MUTATE what they verify: they fill in
 // secrets from the environment, normalize webserver URLs and apply defaults.  On a value
 // receiver every one of those writes lands in a copy that is discarded the moment this
-// returns, so the ingest secret and the dynamic Auth-Token silently stay empty and the
-// ingester fails later with "Ingest key is empty" or an authentication error, neither of
-// which points back here.
+// returns, so the ingest secret stays empty and the dynamic credential is never loaded,
+// and the ingester fails later with "Ingest key is empty" or "no usable credential",
+// neither of which points back here.
 func (c *cfgType) Verify() (err error) {
 	if err = c.IngestConfig.Verify(); err != nil {
 		return

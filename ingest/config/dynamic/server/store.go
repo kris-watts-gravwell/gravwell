@@ -29,21 +29,27 @@ import (
 //     has come good clear itself without anyone having to send a retraction.
 //   - Identity is the authenticated session's.  A store is never handed an ingester UUID
 //     that came out of a request body.
+//   - What an ingester registers and reports is filed under IngesterKey, its UUID and its
+//     credential together, never under the UUID alone.  The UUID is only a statement, and
+//     filing by it alone would let a holder of one credential overwrite the record of an
+//     ingester on another.
 type ProtocolStore interface {
-	// ReplaceKinds records the complete set one ingester says it can run, and stamps that
-	// ingester's class and last-seen.  Definitions are normalized first, see
-	// NormalizeKind.  A nil ingester UUID is an error.
-	ReplaceKinds(ingester uuid.UUID, class string, kinds []dynamic.RunnerDefinition) error
+	// ReplaceKinds records the complete set one ingester record says it can run, and
+	// stamps that record's class and last-seen.  The records of the same UUID under other
+	// credentials are untouched.  Definitions are normalized first, see NormalizeKind.  A
+	// key that fails IngesterKey.Check is an error.
+	ReplaceKinds(key IngesterKey, class string, kinds []dynamic.RunnerDefinition) error
 
-	// ReplaceStatuses records one ingester's complete set of verdicts.  The since
-	// carry-forward is not the backend's to invent, see MergeStatuses.  A nil ingester
-	// UUID is an error.
-	ReplaceStatuses(ingester uuid.UUID, statuses []dynamic.RunnerStatus) error
+	// ReplaceStatuses records one ingester record's complete set of verdicts, leaving the
+	// same UUID's rows under other credentials alone.  The since carry-forward is not the
+	// backend's to invent, see MergeStatuses.  A key that fails IngesterKey.Check is an
+	// error.
+	ReplaceStatuses(key IngesterKey, statuses []dynamic.RunnerStatus) error
 
-	// IngesterKinds is what one ingester registered.  Served from storage rather than
-	// from the live session, which is what lets push targeting and the poll agree, and
-	// lets an interface answer with the fleet switched off.
-	IngesterKinds(ingester uuid.UUID) ([]dynamic.RunnerDefinition, error)
+	// IngesterKinds is what one ingester record registered.  Served from storage rather
+	// than from the live session, which is what lets push targeting and the poll agree,
+	// and lets an interface answer with the fleet switched off.
+	IngesterKinds(key IngesterKey) ([]dynamic.RunnerDefinition, error)
 
 	// Runners is every configured runner.  The server filters with
 	// dynamic.RunnerQuery.Matches rather than asking the backend to understand
@@ -77,26 +83,26 @@ type Store interface {
 	// can tell "this plugin describes itself" from "this plugin does not".
 	KindMetadata() (map[string]*dynamic.RunnerMetadata, error)
 
-	// KindIngesters is the ingesters that have registered a kind, which is the legal set
-	// of pin targets: pinning to one that has not registered it produces a runner that is
-	// never delivered.
+	// KindIngesters is the ingester records that have registered a kind, which is the
+	// legal set of pin targets: pinning to one that has not registered it produces a
+	// runner that is never delivered.  A UUID registered under two credentials appears
+	// once for each.
 	KindIngesters(kind string) ([]Ingester, error)
 
 	// --- the fleet: who can run what ---
 
-	// Ingesters is every ingester that has ever registered, newest first.
+	// Ingesters is every ingester record that has ever registered, newest first.  A UUID
+	// registered under two credentials appears once for each.
 	Ingesters() ([]Ingester, error)
 
 	// Classes is the distinct classes that have been seen, so an interface can offer them
 	// rather than asking an operator to remember what they called things.
 	Classes() ([]string, error)
 
-	// ForgetIngester removes what one ingester reported: its registrations and the
-	// statuses it reported, all of it or none of it, in one transaction.  The ingester
-	// record itself may be kept or removed, the backend's choice: one that keeps it goes
-	// on listing the ingester as known, offline and registering nothing, which is what an
-	// operator who forgot a box still wants to see.  Either way a forgotten ingester is no
-	// longer offered as a target for any kind.
+	// ForgetIngester removes one ingester UUID's records under every credential: the
+	// records themselves, their registrations and the statuses they reported, all of it or
+	// none of it, in one transaction.  A forgotten ingester is not listed by Ingesters and
+	// is not offered as a target for any kind.  Pools are not the store's and are kept.
 	//
 	// Runners are not touched.  A runner pinned to this UUID keeps its pin and is reported
 	// as naming an unknown target, the same as any other pin to an ingester that has not
@@ -110,6 +116,14 @@ type Store interface {
 	// on that path, because orphaned rows are exactly how a UUID ends up with no record
 	// and registrations anyway.
 	ForgetIngester(id uuid.UUID) error
+
+	// ForgetCredential removes every ingester record filed under one credential, with the
+	// registrations and statuses in them, in one transaction.  It is for a credential that
+	// has been deleted: nothing can connect with it again, so nothing would ever update or
+	// clear those records.  The same UUIDs' records under other credentials are untouched,
+	// and runners are not touched.  Forgetting a credential that nothing is filed under is
+	// not an error; a nil credential is.
+	ForgetCredential(credential uuid.UUID) error
 
 	// --- the runners themselves ---
 

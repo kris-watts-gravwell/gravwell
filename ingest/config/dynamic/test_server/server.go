@@ -10,11 +10,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
+	"uuid"
 
 	"github.com/gravwell/gravwell/v4/client"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/identity"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/rpc"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/server"
 	"github.com/gravwell/gravwell/v4/ingest/log"
@@ -32,15 +35,26 @@ var authRateWindow = 100 * time.Millisecond
 // ingesters it is meant for, are reachable only from inside.  A caller that only wants to
 // serve can ignore it.
 //
+// creds is the ingester certificate authority and the credentials it has issued.  The
+// server's own certificate is issued from it here, fresh each time: nothing remembers a
+// webserver's certificate, an ingester only checks that the authority signed it.
+//
 // trustedProxies are the reverse proxies or tunnels in front of the server whose
 // forwarding headers the authentication throttle may believe.  None by default: the
 // server binds to loopback, so trusting loopback would make every client a trusted proxy
 // and let any of them choose its own throttle key with an X-Forwarded-For header.
-func NewServer(store *Store, secret string, lgr *log.Logger, trustedProxies ...string) (h http.Handler, api *server.API, err error) {
+func NewServer(store *Store, creds *Credentials, lgr *log.Logger, trustedProxies ...string) (h http.Handler, api *server.API, err error) {
 	if lgr == nil {
 		lgr = log.NewDiscardLogger()
 	}
-	api = server.NewAPI(store, lgr)
+	if creds == nil {
+		return nil, nil, errors.New("no credentials, the server has no authority to check ingesters against")
+	}
+	var ident *identity.Credential
+	if ident, err = creds.Authority().IssueServer(uuid.New()); err != nil {
+		return nil, nil, fmt.Errorf("failed to issue the server's certificate %w", err)
+	}
+	api = server.NewAPI(store, lgr, server.WithCredentials(creds))
 
 	var mux *rpc.Mux
 	if mux, err = api.Mux(); err != nil {
@@ -48,10 +62,13 @@ func NewServer(store *Store, secret string, lgr *log.Logger, trustedProxies ...s
 	}
 	var rsrv *rpc.Server
 	if rsrv, err = rpc.NewServer(rpc.ServerConfig{
-		Token:     secret,
-		Handlers:  mux,
-		OnSession: api.OnSession,
-		Logger:    lgr,
+		Identity: ident,
+		// the certificate is genuine by the time this is asked, what it says is whether
+		// the credential is still the current one and has not been revoked
+		VerifyPeer: api.VerifyPeer,
+		Handlers:   mux,
+		OnSession:  api.OnSession,
+		Logger:     lgr,
 		// a development rig gets reconnected at constantly while something is being
 		// worked on, so the throttle is loosened rather than left at the production
 		// default of one attempt per second
@@ -63,7 +80,7 @@ func NewServer(store *Store, secret string, lgr *log.Logger, trustedProxies ...s
 		return nil, nil, fmt.Errorf("failed to build the RPC server %w", err)
 	}
 
-	ui, err := NewUI(api, store, lgr)
+	ui, err := NewUI(api, store, creds, lgr)
 	if err != nil {
 		return nil, nil, err
 	}

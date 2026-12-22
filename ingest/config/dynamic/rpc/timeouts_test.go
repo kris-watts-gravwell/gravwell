@@ -30,7 +30,7 @@ func TestIdleTimeoutResolution(t *testing.T) {
 		{`a value is honoured`, 45 * time.Second, 45 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, err := NewServer(ServerConfig{Token: `t`, IdleTimeout: tc.in})
+			s, err := NewServer(ServerConfig{Identity: testIdentity, IdleTimeout: tc.in})
 			if err != nil {
 				t.Fatal(err)
 			}

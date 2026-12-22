@@ -16,6 +16,7 @@ import (
 
 	"github.com/gravwell/gravwell/v4/hosted/plugins/tester"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/server"
 )
 
 // TestManagerOverSelfSignedTLS runs the manager against a webserver whose certificate no
@@ -23,10 +24,16 @@ import (
 // run; without it, it never gets that far.
 func TestManagerOverSelfSignedTLS(t *testing.T) {
 	store := NewStore()
-	hnd, _, err := NewServer(store, testSecret, nil)
+	creds, err := NewCredentials()
 	if err != nil {
 		t.Fatal(err)
 	}
+	hnd, _, err := NewServer(store, creds, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := newCred(t, creds, `default`)
+	credFile := cred.path(t)
 	ts := httptest.NewTLSServer(hnd)
 	t.Cleanup(ts.Close)
 
@@ -34,7 +41,7 @@ func TestManagerOverSelfSignedTLS(t *testing.T) {
 		id := uuid.New()
 		m, err := dynamic.NewDynamicConfigManager(context.TODO(), dynamic.Config{
 			Webserver:                []string{ts.URL},
-			Auth_Token:               testSecret,
+			Credential_File:          credFile,
 			Storage:                  t.TempDir(),
 			Insecure_Skip_TLS_Verify: insecure,
 		}, id, nil)
@@ -54,12 +61,12 @@ func TestManagerOverSelfSignedTLS(t *testing.T) {
 	verified := start(false)
 	skipped := start(true)
 	waitFor(t, `the insecure manager to register over TLS`, func() bool {
-		k, _ := store.IngesterKinds(skipped)
+		k, _ := store.IngesterKinds(server.IngesterKey{UUID: skipped, Credential: cred.ID})
 		return len(k) == 1
 	})
 	// the insecure one is connected, so the verifying one has had the same time to try
 	time.Sleep(500 * time.Millisecond)
-	if k, _ := store.IngesterKinds(verified); len(k) != 0 {
+	if k, _ := store.IngesterKinds(server.IngesterKey{UUID: verified, Credential: cred.ID}); len(k) != 0 {
 		t.Fatalf("a manager verifying certificates registered with a self signed webserver: %v", k)
 	}
 }

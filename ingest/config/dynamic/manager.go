@@ -28,6 +28,7 @@ import (
 	"uuid"
 
 	"github.com/gravwell/gravwell/v4/ingest/config"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/identity"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/rpc"
 	"github.com/gravwell/gravwell/v4/ingest/log"
 )
@@ -483,6 +484,23 @@ func NewDynamicConfigManager(ctx context.Context, c Config, guid uuid.UUID, lgr 
 		nudge:        make(chan struct{}, 1),
 		poll:         make(chan struct{}, 1),
 		pollInterval: c.PollInterval(),
+	}
+	// the fingerprint is what an operator compares with the one the webserver shows for
+	// the credential, to know which file this ingester is really running with
+	if cred := c.Credential(); cred != nil {
+		credID, _ := identity.CredentialID(cred.Certificate)
+		lgr.Info("dynamic configuration credential loaded",
+			log.KV("credential", credID), log.KV("fingerprint", cred.Fingerprint()))
+	}
+	// The file is a private key.  Anyone who can read it can connect as this credential,
+	// so one that other accounts on the host can read is worth saying so about.  It is a
+	// warning and not a refusal: a secret mounted into a container is often group or
+	// world readable there, and that is the operator's call.
+	if c.Credential_File != `` {
+		if fi, serr := os.Stat(c.Credential_File); serr == nil && fi.Mode().Perm()&0077 != 0 {
+			lgr.Warn("the dynamic configuration credential file is readable by other accounts",
+				log.KV("file", c.Credential_File), log.KV("mode", fi.Mode().Perm().String()))
+		}
 	}
 	if c.Insecure_Skip_TLS_Verify {
 		lgr.Warn("dynamic configuration is not verifying the webserver's TLS certificate",

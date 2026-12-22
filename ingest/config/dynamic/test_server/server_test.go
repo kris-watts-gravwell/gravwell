@@ -10,7 +10,9 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -18,6 +20,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -26,13 +29,11 @@ import (
 	"uuid"
 
 	"github.com/gravwell/gravwell/v4/client"
-	"github.com/gravwell/gravwell/v4/hosted/plugins/sqs"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/identity"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/rpc"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/server"
 )
-
-const testSecret = `a-shared-token-for-the-test-server`
 
 // pluginConfig is a stand in for a real plugin config, covering every control the form
 // has to draw.
@@ -56,68 +57,170 @@ type requiredPluginConfig struct {
 	Token         string `json:"-" dynamic:"secret,required"`
 }
 
+// testCred is a credential the way an operator holds it once its file has been
+// downloaded: the file, and what it parses to.  The server has no copy of the key in it.
+type testCred struct {
+	ID   uuid.UUID
+	File []byte
+	Cred *identity.Credential
+}
+
+// parseCred reads a downloaded credential file the way an ingester does.
+func parseCred(t *testing.T, file []byte) testCred {
+	t.Helper()
+	cred, err := identity.Parse(file)
+	if err != nil {
+		t.Fatalf("the credential file is not usable: %v", err)
+	}
+	id, err := identity.CredentialID(cred.Certificate)
+	if err != nil {
+		t.Fatalf("the credential file names no credential: %v", err)
+	}
+	return testCred{ID: id, File: file, Cred: cred}
+}
+
+// newCred creates a named credential and returns it as its holder has it.
+func newCred(t *testing.T, creds *Credentials, name string) testCred {
+	t.Helper()
+	rec, file, err := creds.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := parseCred(t, file)
+	if tc.ID != rec.ID {
+		t.Fatalf("the file is for credential %v, the record says %v", tc.ID, rec.ID)
+	}
+	return tc
+}
+
+// path writes the credential file where a manager's Credential-File can name it, readable
+// by its owner alone as the real one should be.
+func (c testCred) path(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), `credential.pem`)
+	if err := os.WriteFile(p, c.File, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 // harness is the whole test server, stood up in process.
 type harness struct {
 	ts     *httptest.Server
 	store  *Store
 	theAPI *server.API
+	// creds is the authority and the credentials it has issued.  cred is the one every
+	// ingester connects with, and every runner is bound to, in a test that is not about
+	// credentials.
+	creds *Credentials
+	cred  testCred
 }
 
 // api is the server side of the protocol, for the tests that drive it directly rather
 // than through a route.
 func (h *harness) api() *server.API { return h.theAPI }
 
+// newHarness stands the server up with a fresh authority and one credential, h.cred.
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	creds, err := NewCredentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarnessOn(t, creds)
+	h.cred = newCred(t, creds, `default`)
+	return h
+}
+
+// newHarnessOn stands the server up over credentials the test made itself.  No credential
+// is created, h.cred is left empty.
+func newHarnessOn(t *testing.T, creds *Credentials) *harness {
+	t.Helper()
 	store := NewStore()
-	h, api, err := NewServer(store, testSecret, nil)
+	h, api, err := NewServer(store, creds, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(h)
 	t.Cleanup(ts.Close)
-	return &harness{ts: ts, store: store, theAPI: api}
+	return &harness{ts: ts, store: store, theAPI: api, creds: creds}
+}
+
+// key is the record an ingester stating id on the harness's credential is filed under.
+func (h *harness) key(id uuid.UUID) server.IngesterKey {
+	return server.IngesterKey{UUID: id, Credential: h.cred.ID}
+}
+
+// bind returns rd bound to the harness's credential.  A runner bound to none is handed to
+// nobody, so every runner a test expects an ingester to receive goes through this.
+func (h *harness) bind(rd dynamic.RunnerDefinition) dynamic.RunnerDefinition {
+	rd.CredentialID = h.cred.ID
+	return rd
+}
+
+// tryDial connects as an ingester holding cred and stating id and class, and hands back
+// whatever came of it.
+func (h *harness) tryDial(cred testCred, id uuid.UUID, class string, mux *rpc.Mux) (*rpc.Session, error) {
+	ctx, cf := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cf()
+	return rpc.Dial(ctx, rpc.ClientConfig{
+		Webserver:    h.ts.URL,
+		Path:         client.INGESTERS_CONTROL_URL,
+		Credential:   cred.Cred,
+		ID:           id,
+		Class:        class,
+		Handlers:     mux,
+		PingInterval: -1,
+	})
+}
+
+// dialWith is tryDial for a connection that has to succeed.
+func (h *harness) dialWith(t *testing.T, cred testCred, id uuid.UUID, class string, mux *rpc.Mux) *rpc.Session {
+	t.Helper()
+	s, err := h.tryDial(cred, id, class, mux)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
 }
 
 // dial connects as an ingester would.
 func (h *harness) dial(t *testing.T, mux *rpc.Mux) *rpc.Session {
 	t.Helper()
-	ctx, cf := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cf()
-	s, err := rpc.Dial(ctx, rpc.ClientConfig{
-		Webserver:    h.ts.URL,
-		Path:         client.INGESTERS_CONTROL_URL,
-		Token:        testSecret,
-		ID:           uuid.New(),
-		Class:        `test`,
-		Handlers:     mux,
-		PingInterval: -1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	return s
+	return h.dialWith(t, h.cred, uuid.New(), `test`, mux)
 }
 
 // dialAs connects as an ingester carrying a class.
 func (h *harness) dialAs(t *testing.T, class string) *rpc.Session {
 	t.Helper()
-	ctx, cf := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cf()
-	s, err := rpc.Dial(ctx, rpc.ClientConfig{
-		Webserver:    h.ts.URL,
-		Path:         client.INGESTERS_CONTROL_URL,
-		Token:        testSecret,
-		ID:           uuid.New(),
-		Class:        class,
-		PingInterval: -1,
-	})
+	return h.dialWith(t, h.cred, uuid.New(), class, nil)
+}
+
+// rigAuth is what a test that builds its own rpc.Server needs in place of the harness: a
+// certificate for the server and one credential for its ingesters to share, from one
+// authority.  Such a server keeps no credential records, so it accepts every credential
+// that authority issued, which is all those tests want of it.
+type rigAuth struct {
+	identity *identity.Credential // the server's
+	cred     *identity.Credential // the ingesters'
+	credID   uuid.UUID            // what a runner is bound to for them to receive it
+}
+
+func newRigAuth(t *testing.T) (ra rigAuth) {
+	t.Helper()
+	auth, err := identity.NewAuthority()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.Close() })
-	return s
+	if ra.identity, err = auth.IssueServer(uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	ra.credID = uuid.New()
+	if ra.cred, err = auth.IssueCredential(ra.credID); err != nil {
+		t.Fatal(err)
+	}
+	return
 }
 
 func (h *harness) get(t *testing.T, pth string) (int, string) {
@@ -146,6 +249,19 @@ func (h *harness) post(t *testing.T, pth string, form url.Values) (int, string, 
 		t.Fatal(err)
 	}
 	return resp.StatusCode, string(b), resp.Header
+}
+
+// save posts the runner form the way the page does once a credential has been picked: a
+// form that names no credential is bound to the harness's.  The caller's form is left as
+// it was.  What the server makes of a form with no credential at all is a plain post, see
+// TestUISaveRequiresACredential.
+func (h *harness) save(t *testing.T, form url.Values) (int, string, http.Header) {
+	t.Helper()
+	if !form.Has(`credential`) {
+		form = maps.Clone(form)
+		form.Set(`credential`, h.cred.ID.String())
+	}
+	return h.post(t, `/ui/save`, form)
 }
 
 // proto is the registration an ingester would send for pluginConfig.
@@ -213,7 +329,7 @@ func TestRegistrationOverRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 	rd.UUID = uuid.New()
-	if err = h.store.PutRunner(rd); err != nil {
+	if err = h.store.PutRunner(h.bind(rd)); err != nil {
 		t.Fatal(err)
 	}
 	runners, err := h.store.Runners()
@@ -320,7 +436,7 @@ func TestUIFlow(t *testing.T) {
 	form.Set(`var.Enabled`, `true`)
 	form[`var.Sections`] = []string{`GENERAL`, `HARDWARE`} // one input per entry
 	form.Set(`var.Token`, `hunter2`)
-	code, body, hdr := h.post(t, `/ui/save`, form)
+	code, body, hdr := h.save(t, form)
 	if code != http.StatusOK {
 		t.Fatalf("POST /ui/save = %d: %s", code, body)
 	}
@@ -381,7 +497,7 @@ func TestUIFlow(t *testing.T) {
 	// change it and save again, same UUID so it updates in place
 	form.Set(`var.Page-Size`, `500`)
 	form.Del(`var.Enabled`) // an unchecked box sends nothing
-	if code, body, _ = h.post(t, `/ui/save`, form); code != http.StatusOK {
+	if code, body, _ = h.save(t, form); code != http.StatusOK {
 		t.Fatalf("POST /ui/save = %d: %s", code, body)
 	}
 	if stored, err = h.store.Runner(uuid.MustParse(id)); err != nil {
@@ -445,7 +561,7 @@ func TestUIPushesToIngester(t *testing.T) {
 	form.Set(`uuid`, id)
 	form.Set(`name`, `pushed`)
 	form.Set(`var.Tag-Name`, `pushtag`)
-	code, body, _ := h.post(t, `/ui/save`, form)
+	code, body, _ := h.save(t, form)
 	if code != http.StatusOK {
 		t.Fatalf("save = %d: %s", code, body)
 	}
@@ -497,7 +613,7 @@ func TestUIRejectsBadInput(t *testing.T) {
 		{`int that is not a number`, func() url.Values { f := base(); f.Set(`var.Page-Size`, `many`); return f }(), `Page-Size`},
 		{`float that is not a number`, func() url.Values { f := base(); f.Set(`var.Rate`, `fast`); return f }(), `Rate`},
 	} {
-		code, body, _ := h.post(t, `/ui/save`, tc.form)
+		code, body, _ := h.save(t, tc.form)
 		if code != http.StatusOK {
 			t.Errorf("%s: status %d, the UI should render the error rather than fail the request", tc.name, code)
 		}
@@ -512,7 +628,7 @@ func TestUIRejectsBadInput(t *testing.T) {
 	// a field the prototype never declared is ignored rather than smuggled in
 	f := base()
 	f.Set(`var.Not-A-Real-Setting`, `whatever`)
-	if code, body, _ := h.post(t, `/ui/save`, f); code != http.StatusOK {
+	if code, body, _ := h.save(t, f); code != http.StatusOK {
 		t.Fatalf("save = %d: %s", code, body)
 	}
 	stored, err := h.store.Runner(uuid.MustParse(id))
@@ -526,20 +642,50 @@ func TestUIRejectsBadInput(t *testing.T) {
 	}
 }
 
-// TestRPCRequiresTheToken checks that the RPC route is actually protected.
-func TestRPCRequiresTheToken(t *testing.T) {
+// forgedCred is a credential file nobody was issued: a certificate from an authority of
+// the forger's own that names the credential id, with the real authority's certificate
+// put in as the one it trusts.  It holds the key its certificate was made for and it
+// accepts the real server, so the only thing wrong with it is who signed it.
+func forgedCred(t *testing.T, creds *Credentials, id uuid.UUID) testCred {
+	t.Helper()
+	other, err := identity.NewAuthority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := other.IssueCredential(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred.Roots = []*x509.Certificate{creds.Authority().Certificate()}
+	file, err := cred.PEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parseCred(t, file)
+}
+
+// TestRPCRequiresACredential checks that the RPC route is actually protected: a
+// certificate the server's authority did not sign gets nowhere, whichever credential it
+// claims to be.
+func TestRPCRequiresACredential(t *testing.T) {
 	h := newHarness(t)
-	ctx, cf := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cf()
-	if s, err := rpc.Dial(ctx, rpc.ClientConfig{
-		Webserver: h.ts.URL, Path: client.INGESTERS_CONTROL_URL, Token: `the-wrong-secret`, PingInterval: -1,
-	}); err == nil {
-		s.Close()
-		t.Fatal(`an ingester with the wrong secret connected`)
+	// the control: the route does serve the credential the authority issued, so the
+	// refusals below are about the credential and not about the route
+	h.dial(t, nil)
+	for name, cred := range map[string]testCred{
+		`a credential nobody issued`:             forgedCred(t, h.creds, uuid.New()),
+		`a forgery of the credential in service`: forgedCred(t, h.creds, h.cred.ID),
+	} {
+		s, err := h.tryDial(cred, uuid.New(), `test`, nil)
+		if err == nil {
+			s.Close()
+			t.Fatalf("an ingester holding %s connected", name)
+		} else if !errors.Is(err, rpc.ErrAuthFailed) {
+			t.Errorf("%s was refused with %v, want %v", name, err, rpc.ErrAuthFailed)
+		}
 	}
 }
 
-// formValue pulls a hidden input's value out of a rendered form.
 func formValue(t *testing.T, body, name string) string {
 	t.Helper()
 	marker := `name="` + name + `" value="`
@@ -622,7 +768,7 @@ func TestAssignmentUI(t *testing.T) {
 	form[`assign.uuid`] = []string{edge.ID().String()}
 	form[`assign.class`] = []string{`edge`, `core`}
 	form.Set(`assign.otherclasses`, `lab, staging`)
-	if code, b, _ := h.post(t, `/ui/save`, form); code != http.StatusOK {
+	if code, b, _ := h.save(t, form); code != http.StatusOK {
 		t.Fatalf("save = %d: %s", code, b)
 	}
 
@@ -658,7 +804,7 @@ func TestAssignmentUI(t *testing.T) {
 	form[`assign.uuid`] = nil
 	form[`assign.class`] = nil
 	form.Set(`assign.otherclasses`, ``)
-	if code, b, _ := h.post(t, `/ui/save`, form); code != http.StatusOK {
+	if code, b, _ := h.save(t, form); code != http.StatusOK {
 		t.Fatalf("save = %d: %s", code, b)
 	}
 	if stored, err = h.store.Runner(uuid.MustParse(id)); err != nil {
@@ -671,7 +817,7 @@ func TestAssignmentUI(t *testing.T) {
 	// a UUID that does not parse is refused rather than dropped, silently widening who
 	// receives a config is the wrong way to fail
 	form[`assign.uuid`] = []string{`not-a-uuid`}
-	code, b, _ := h.post(t, `/ui/save`, form)
+	code, b, _ := h.save(t, form)
 	if code != http.StatusOK {
 		t.Fatalf("save = %d", code)
 	}
@@ -744,7 +890,7 @@ func TestPollingRespectsAssignment(t *testing.T) {
 		}
 		rd.UUID = uuid.New()
 		rd.Assigned = a
-		if err = h.store.PutRunner(rd); err != nil {
+		if err = h.store.PutRunner(h.bind(rd)); err != nil {
 			t.Fatal(err)
 		}
 		return rd.UUID
@@ -848,7 +994,7 @@ func TestPushRespectsAssignment(t *testing.T) {
 		ctx, cf := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cf()
 		s, err := rpc.Dial(ctx, rpc.ClientConfig{
-			Webserver: h.ts.URL, Path: client.INGESTERS_CONTROL_URL, Token: testSecret,
+			Webserver: h.ts.URL, Path: client.INGESTERS_CONTROL_URL, Credential: h.cred.Cred,
 			ID: uuid.New(), Class: class, Handlers: mux, PingInterval: -1,
 		})
 		if err != nil {
@@ -888,7 +1034,7 @@ func TestPushRespectsAssignment(t *testing.T) {
 		form.Set(`name`, name)
 		form.Set(`var.Tag-Name`, name)
 		maps.Copy(form, assign)
-		if code, b, _ := h.post(t, `/ui/save`, form); code != http.StatusOK {
+		if code, b, _ := h.save(t, form); code != http.StatusOK {
 			t.Fatalf("save %s = %d: %s", name, code, b)
 		}
 	}
@@ -959,7 +1105,7 @@ func TestSecretsInTheUI(t *testing.T) {
 	form.Set(`name`, `prod`)
 	form.Set(`var.Tag-Name`, `t`)
 	form.Set(`var.Token`, secret)
-	if code, b, _ := h.post(t, `/ui/save`, form); code != http.StatusOK {
+	if code, b, _ := h.save(t, form); code != http.StatusOK {
 		t.Fatalf("save = %d: %s", code, b)
 	}
 	run, err := h.store.Runner(uuid.MustParse(id))
@@ -990,7 +1136,7 @@ func TestSecretsInTheUI(t *testing.T) {
 	// the only way editing anything else on the form can work
 	form.Set(`var.Token`, ``)
 	form.Set(`var.Tag-Name`, `changed`)
-	if code, b, _ := h.post(t, `/ui/save`, form); code != http.StatusOK {
+	if code, b, _ := h.save(t, form); code != http.StatusOK {
 		t.Fatalf("save = %d: %s", code, b)
 	}
 	if run, err = h.store.Runner(uuid.MustParse(id)); err != nil {
@@ -1005,7 +1151,7 @@ func TestSecretsInTheUI(t *testing.T) {
 
 	// and a new value replaces it
 	form.Set(`var.Token`, `A-DIFFERENT-SECRET`)
-	if code, b, _ := h.post(t, `/ui/save`, form); code != http.StatusOK {
+	if code, b, _ := h.save(t, form); code != http.StatusOK {
 		t.Fatalf("save = %d: %s", code, b)
 	}
 	if run, err = h.store.Runner(uuid.MustParse(id)); err != nil {
@@ -1077,7 +1223,7 @@ func TestListControl(t *testing.T) {
 	form.Set(`name`, `prod`)
 	form.Set(`var.Tag-Name`, `t`)
 	form[`var.Sections`] = []string{`GENERAL`, `HARDWARE`, `STORAGE`}
-	if c, b, _ := h.post(t, `/ui/save`, form); c != http.StatusOK {
+	if c, b, _ := h.save(t, form); c != http.StatusOK {
 		t.Fatalf("save = %d: %s", c, b)
 	}
 	stored, err := h.store.Runner(uuid.MustParse(id))
@@ -1102,7 +1248,7 @@ func TestListControl(t *testing.T) {
 	// removing rows in the browser just posts fewer of them, and a blank row left behind
 	// is dropped rather than stored as an empty entry
 	form[`var.Sections`] = []string{`GENERAL`, ``, `  `, `STORAGE`}
-	if c, b, _ := h.post(t, `/ui/save`, form); c != http.StatusOK {
+	if c, b, _ := h.save(t, form); c != http.StatusOK {
 		t.Fatalf("save = %d: %s", c, b)
 	}
 	if stored, err = h.store.Runner(uuid.MustParse(id)); err != nil {
@@ -1114,7 +1260,7 @@ func TestListControl(t *testing.T) {
 
 	// removing every row leaves the variable unset rather than an empty list
 	form[`var.Sections`] = []string{``}
-	if c, b, _ := h.post(t, `/ui/save`, form); c != http.StatusOK {
+	if c, b, _ := h.save(t, form); c != http.StatusOK {
 		t.Fatalf("save = %d: %s", c, b)
 	}
 	if stored, err = h.store.Runner(uuid.MustParse(id)); err != nil {
@@ -1196,7 +1342,7 @@ func TestRequiredInTheUI(t *testing.T) {
 	form.Set(`uuid`, id)
 	form.Set(`name`, `prod`)
 	form.Set(`var.Token`, `a-secret`)
-	if _, b, _ := h.post(t, `/ui/save`, form); !strings.Contains(b, `Tag-Name is required`) {
+	if _, b, _ := h.save(t, form); !strings.Contains(b, `Tag-Name is required`) {
 		t.Errorf("a missing required member was accepted: %s", b)
 	}
 	if rs, _ := h.store.Runners(); len(rs) != 0 {
@@ -1206,13 +1352,13 @@ func TestRequiredInTheUI(t *testing.T) {
 	// and a missing required secret
 	form.Set(`var.Tag-Name`, `t`)
 	form.Set(`var.Token`, ``)
-	if _, b, _ := h.post(t, `/ui/save`, form); !strings.Contains(b, `Token is required`) {
+	if _, b, _ := h.save(t, form); !strings.Contains(b, `Token is required`) {
 		t.Errorf("a missing required secret was accepted: %s", b)
 	}
 
 	// with everything supplied it saves
 	form.Set(`var.Token`, `a-secret`)
-	if c, b, _ := h.post(t, `/ui/save`, form); c != http.StatusOK || !strings.Contains(b, `Saved`) {
+	if c, b, _ := h.save(t, form); c != http.StatusOK || !strings.Contains(b, `Saved`) {
 		t.Fatalf("save = %d: %s", c, b)
 	}
 
@@ -1230,7 +1376,7 @@ func TestRequiredInTheUI(t *testing.T) {
 	// and saving with it blank works, keeping the stored value
 	form.Set(`var.Token`, ``)
 	form.Set(`var.Tag-Name`, `changed`)
-	if c, b, _ := h.post(t, `/ui/save`, form); c != http.StatusOK {
+	if c, b, _ := h.save(t, form); c != http.StatusOK {
 		t.Fatalf("editing around a stored secret failed: %d %s", c, b)
 	}
 	run, rerr := h.store.Runner(uuid.MustParse(id))
@@ -1245,19 +1391,35 @@ func TestRequiredInTheUI(t *testing.T) {
 	}
 }
 
+// choiceConfig is a kind with one member that is a choice and two that are needed only
+// for some of its values, which is what the picker and conditional requirement tests
+// below need.  It has the shape the SQS plugin's credentials once had; that plugin's
+// Credentials-Type is local now and is not offered to a webserver at all, see sqs.Config,
+// so the form features are exercised against a stand in.
+type choiceConfig struct {
+	Tag_Name         string
+	Queue_URL        string `dynamic:"required"`
+	Region           string `dynamic:"required"`
+	Credentials_Type string `dynamic:"enum=static|environment|ec2role"`
+	AKID             string `dynamic:"requiredif=Credentials-Type:|static"`
+	Secret           string `json:"-" dynamic:"secret,requiredif=Credentials-Type:|static"`
+}
+
+const choiceKind = `Choice`
+
 // TestFormOffersEnumsAsPickers covers the control an enum earns.  A free text box for a
 // value that must be one of eleven named APIs is a guessing game the operator loses by
 // saving and reading the rejection.
 func TestFormOffersEnumsAsPickers(t *testing.T) {
 	h := newHarness(t)
-	proto, err := dynamic.MapRunnerDefinition(`SQS`, `SQS`, sqs.Config{})
+	proto, err := dynamic.MapRunnerDefinition(choiceKind, choiceKind, choiceConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = h.store.ReplaceKinds(uuid.New(), `edge`, []dynamic.RunnerDefinition{proto}); err != nil {
+	if err = h.store.ReplaceKinds(h.key(uuid.New()), `edge`, []dynamic.RunnerDefinition{proto}); err != nil {
 		t.Fatal(err)
 	}
-	code, body := h.get(t, `/ui/new?kind=SQS`)
+	code, body := h.get(t, `/ui/new?kind=Choice`)
 	if code != http.StatusOK {
 		t.Fatalf("GET /ui/new = %d", code)
 	}
@@ -1281,15 +1443,15 @@ func TestFormOffersEnumsAsPickers(t *testing.T) {
 // the rule, not a suggestion, and a hand crafted post is still a post.
 func TestFormRefusesAValueOutsideTheEnum(t *testing.T) {
 	h := newHarness(t)
-	proto, err := dynamic.MapRunnerDefinition(`SQS`, `SQS`, sqs.Config{})
+	proto, err := dynamic.MapRunnerDefinition(choiceKind, choiceKind, choiceConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = h.store.ReplaceKinds(uuid.New(), `edge`, []dynamic.RunnerDefinition{proto}); err != nil {
+	if err = h.store.ReplaceKinds(h.key(uuid.New()), `edge`, []dynamic.RunnerDefinition{proto}); err != nil {
 		t.Fatal(err)
 	}
 	form := url.Values{}
-	form.Set(`kind`, `SQS`)
+	form.Set(`kind`, choiceKind)
 	form.Set(`name`, `q`)
 	form.Set(`uuid`, uuid.New().String())
 	form.Set(`var.Queue-URL`, `https://sqs.us-east-1.amazonaws.com/1/q`)
@@ -1297,7 +1459,7 @@ func TestFormRefusesAValueOutsideTheEnum(t *testing.T) {
 	form.Set(`var.Credentials-Type`, `nonsense`)
 	form.Set(`var.AKID`, `akid`)
 	form.Set(`var.Secret`, `sec`)
-	_, body, _ := h.post(t, `/ui/save`, form)
+	_, body, _ := h.save(t, form)
 	if !strings.Contains(body, `not a valid Credentials-Type`) {
 		t.Errorf("a value outside the enum was accepted:\n%s", body)
 	}
@@ -1306,21 +1468,21 @@ func TestFormRefusesAValueOutsideTheEnum(t *testing.T) {
 	}
 }
 
-// TestFormEnforcesConditionalRequirement is the SQS bug end to end: static credentials
+// TestFormEnforcesConditionalRequirement is the conditional requirement end to end: static credentials
 // with no key must be refused, and the two role based modes must not be.
 func TestFormEnforcesConditionalRequirement(t *testing.T) {
 	h := newHarness(t)
-	proto, err := dynamic.MapRunnerDefinition(`SQS`, `SQS`, sqs.Config{})
+	proto, err := dynamic.MapRunnerDefinition(choiceKind, choiceKind, choiceConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = h.store.ReplaceKinds(uuid.New(), `edge`, []dynamic.RunnerDefinition{proto}); err != nil {
+	if err = h.store.ReplaceKinds(h.key(uuid.New()), `edge`, []dynamic.RunnerDefinition{proto}); err != nil {
 		t.Fatal(err)
 	}
 	save := func(mode string, withKey bool) string {
 		t.Helper()
 		form := url.Values{}
-		form.Set(`kind`, `SQS`)
+		form.Set(`kind`, choiceKind)
 		form.Set(`name`, `q-`+mode+fmt.Sprint(withKey))
 		form.Set(`uuid`, uuid.New().String())
 		form.Set(`var.Queue-URL`, `https://sqs.us-east-1.amazonaws.com/1/q`)
@@ -1332,7 +1494,7 @@ func TestFormEnforcesConditionalRequirement(t *testing.T) {
 			form.Set(`var.AKID`, `akid`)
 			form.Set(`var.Secret`, `sec`)
 		}
-		_, body, _ := h.post(t, `/ui/save`, form)
+		_, body, _ := h.save(t, form)
 		return body
 	}
 
@@ -1365,11 +1527,11 @@ func TestFormEnforcesConditionalRequirement(t *testing.T) {
 // through requiredif that also flips their requirements.
 func TestFormKeepsAValueTheEnumNoLongerOffers(t *testing.T) {
 	h := newHarness(t)
-	proto, err := dynamic.MapRunnerDefinition(`SQS`, `SQS`, sqs.Config{})
+	proto, err := dynamic.MapRunnerDefinition(choiceKind, choiceKind, choiceConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = h.store.ReplaceKinds(uuid.New(), `edge`, []dynamic.RunnerDefinition{proto}); err != nil {
+	if err = h.store.ReplaceKinds(h.key(uuid.New()), `edge`, []dynamic.RunnerDefinition{proto}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1389,7 +1551,7 @@ func TestFormKeepsAValueTheEnumNoLongerOffers(t *testing.T) {
 			stored.Variables[i].Value = `us-east-1`
 		}
 	}
-	if err = h.store.PutRunner(stored); err != nil {
+	if err = h.store.PutRunner(h.bind(stored)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1413,7 +1575,7 @@ func TestFormKeepsAValueTheEnumNoLongerOffers(t *testing.T) {
 // submitted by someone who never looked at it.
 func TestFormAlwaysOffersABlankChoice(t *testing.T) {
 	h := newHarness(t)
-	proto, err := dynamic.MapRunnerDefinition(`SQS`, `SQS`, sqs.Config{})
+	proto, err := dynamic.MapRunnerDefinition(choiceKind, choiceKind, choiceConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1423,10 +1585,10 @@ func TestFormAlwaysOffersABlankChoice(t *testing.T) {
 			proto.Variables[i].Required = true
 		}
 	}
-	if err = h.store.ReplaceKinds(uuid.New(), `edge`, []dynamic.RunnerDefinition{proto}); err != nil {
+	if err = h.store.ReplaceKinds(h.key(uuid.New()), `edge`, []dynamic.RunnerDefinition{proto}); err != nil {
 		t.Fatal(err)
 	}
-	_, body := h.get(t, `/ui/new?kind=SQS`)
+	_, body := h.get(t, `/ui/new?kind=Choice`)
 	sel := body[strings.Index(body, `<select name="var.Credentials-Type"`):]
 	sel = sel[:strings.Index(sel, `</select>`)]
 	if !strings.Contains(sel, `<option value="" selected>`) {
@@ -1452,7 +1614,7 @@ func slowIngester(t *testing.T, h *harness, delay time.Duration) uuid.UUID {
 	ctx, cf := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cf()
 	s, err := rpc.Dial(ctx, rpc.ClientConfig{
-		Webserver: h.ts.URL, Path: client.INGESTERS_CONTROL_URL, Token: testSecret,
+		Webserver: h.ts.URL, Path: client.INGESTERS_CONTROL_URL, Credential: h.cred.Cred,
 		ID: id, Class: `edge`, Handlers: mux, PingInterval: -1,
 	})
 	if err != nil {
@@ -1489,7 +1651,7 @@ func TestPushGivesEachIngesterItsOwnDeadline(t *testing.T) {
 		return strings.Contains(body, `5 ingesters connected`)
 	})
 
-	rd := proto(t)
+	rd := h.bind(proto(t))
 	rd.Name, rd.UUID = `prod`, uuid.New()
 
 	start := time.Now()
@@ -1519,7 +1681,7 @@ func TestSingletonMustBePinnedToOneIngester(t *testing.T) {
 	single.Singleton = true
 	a, b := uuid.New(), uuid.New()
 	for _, id := range []uuid.UUID{a, b} {
-		if err := h.store.ReplaceKinds(id, `edge`, []dynamic.RunnerDefinition{single}); err != nil {
+		if err := h.store.ReplaceKinds(h.key(id), `edge`, []dynamic.RunnerDefinition{single}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1542,7 +1704,7 @@ func TestSingletonMustBePinnedToOneIngester(t *testing.T) {
 		for _, p := range pins {
 			form.Add(`assign.uuid`, p.String())
 		}
-		code, body, _ := h.post(t, `/ui/save`, form)
+		code, body, _ := h.save(t, form)
 		if code != http.StatusOK {
 			t.Fatalf("POST /ui/save = %d: %s", code, body)
 		}
@@ -1575,7 +1737,7 @@ func TestSingletonMustBePinnedToOneIngester(t *testing.T) {
 	// and each reaches exactly its own ingester
 	for _, rd := range runners {
 		for _, id := range []uuid.UUID{a, b} {
-			q := dynamic.RunnerQuery{ID: id, Class: `edge`, Kinds: []string{`testplugin`}}
+			q := dynamic.RunnerQuery{ID: id, Class: `edge`, Kinds: []string{`testplugin`}, CredentialID: h.cred.ID}
 			if got, want := q.Matches(rd), rd.Assigned.UUIDs[0] == id; got != want {
 				t.Errorf("%s reaches %v = %v, want %v", rd.Name, id, got, want)
 			}

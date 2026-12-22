@@ -75,9 +75,11 @@ func TestPluginRequiredMatchesVerify(t *testing.T) {
 		`Jamf`:     {`Host`, `Client-Id`, `Client-Secret`},
 		`Mimecast`: {`Client-Id`, `Client-Secret`},
 		`MSGraph`:  {`Tenant-ID`, `Client-ID`, `Client-Secret`, `Content-Type`},
-		`SQS`:      {`Queue-URL`, `Region`},
-		`Wiz`:      {`Client-Id`, `Client-Secret`, `Endpoint`, `Tag-Name`},
-		`Tester`:   nil, // everything it takes has a default
+		// a remote configuration can only use static credentials, Credentials-Type is
+		// local, and Verify refuses static credentials with no key
+		`SQS`:    {`Queue-URL`, `Region`, `AKID`, `Secret`},
+		`Wiz`:    {`Client-Id`, `Client-Secret`, `Endpoint`, `Tag-Name`},
+		`Tester`: nil, // everything it takes has a default
 	}
 
 	kinds, err := Kinds()

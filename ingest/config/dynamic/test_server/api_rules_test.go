@@ -28,7 +28,7 @@ import (
 func TestListRunnersNeedsARegistration(t *testing.T) {
 	h := newHarness(t)
 	rd := testerRunner(t, uuid.New(), `beat`, `1s`)
-	if err := h.store.PutRunner(rd); err != nil {
+	if err := h.store.PutRunner(h.bind(rd)); err != nil {
 		t.Fatal(err)
 	}
 	s := h.dialID(t, uuid.New())
@@ -78,7 +78,8 @@ func TestForgetRefusesAnIngesterThatRegistered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rsrv, err := rpc.NewServer(rpc.ServerConfig{Token: testSecret, Handlers: mux, AuthRateWindow: -1})
+	auth := newRigAuth(t)
+	rsrv, err := rpc.NewServer(rpc.ServerConfig{Identity: auth.identity, Handlers: mux, AuthRateWindow: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestForgetRefusesAnIngesterThatRegistered(t *testing.T) {
 	id := uuid.New()
 	ctx, cf := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cf()
-	s, err := rpc.Dial(ctx, rpc.ClientConfig{Webserver: ts.URL, Path: client.INGESTERS_CONTROL_URL, Token: testSecret, ID: id, PingInterval: -1})
+	s, err := rpc.Dial(ctx, rpc.ClientConfig{Webserver: ts.URL, Path: client.INGESTERS_CONTROL_URL, Credential: auth.cred, ID: id, PingInterval: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +110,11 @@ func TestThrottleIgnoresForwardingHeadersByDefault(t *testing.T) {
 	was := authRateWindow
 	authRateWindow = time.Hour
 	t.Cleanup(func() { authRateWindow = was })
-	h, _, err := NewServer(NewStore(), testSecret, nil)
+	creds, err := NewCredentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _, err := NewServer(NewStore(), creds, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +153,8 @@ func TestReconnectBeforeOnSessionIsNotRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	const lag = 300 * time.Millisecond
-	rsrv, err := rpc.NewServer(rpc.ServerConfig{Token: testSecret, Handlers: mux, AuthRateWindow: -1,
+	auth := newRigAuth(t)
+	rsrv, err := rpc.NewServer(rpc.ServerConfig{Identity: auth.identity, Handlers: mux, AuthRateWindow: -1,
 		OnSession: func(s *rpc.Session) {
 			time.Sleep(lag)
 			api.OnSession(s)
@@ -164,7 +170,7 @@ func TestReconnectBeforeOnSessionIsNotRefused(t *testing.T) {
 	defer cf()
 	dialAndRegister := func(what string) *rpc.Session {
 		t.Helper()
-		s, err := rpc.Dial(ctx, rpc.ClientConfig{Webserver: ts.URL, Path: client.INGESTERS_CONTROL_URL, Token: testSecret, ID: id, PingInterval: -1})
+		s, err := rpc.Dial(ctx, rpc.ClientConfig{Webserver: ts.URL, Path: client.INGESTERS_CONTROL_URL, Credential: auth.cred, ID: id, PingInterval: -1})
 		if err != nil {
 			t.Fatal(err)
 		}

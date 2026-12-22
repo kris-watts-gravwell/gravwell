@@ -28,12 +28,12 @@ func TestKindMetadataReachesTheServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, `the registration to reach the server`, func() bool {
-		kinds, err := h.store.IngesterKinds(ingester)
+		kinds, err := h.store.IngesterKinds(h.key(ingester))
 		return err == nil && len(kinds) == 1
 	})
 
 	// stored, as part of the definition that is the record of record
-	kinds, err := h.store.IngesterKinds(ingester)
+	kinds, err := h.store.IngesterKinds(h.key(ingester))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestKindMetadataReachesTheServer(t *testing.T) {
 	// a configured runner carries no metadata of its own, so the list has to find the
 	// icon through its kind
 	runner := uuid.New()
-	if err := h.store.PutRunner(testerRunner(t, runner, `beat`, `1s`)); err != nil {
+	if err := h.store.PutRunner(h.bind(testerRunner(t, runner, `beat`, `1s`))); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := h.store.Runner(runner)
@@ -162,10 +162,10 @@ func TestKindWithoutMetadataStillDraws(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, `the registration to reach the server`, func() bool {
-		kinds, err := h.store.IngesterKinds(ingester)
+		kinds, err := h.store.IngesterKinds(h.key(ingester))
 		return err == nil && len(kinds) == 1
 	})
-	kinds, err := h.store.IngesterKinds(ingester)
+	kinds, err := h.store.IngesterKinds(h.key(ingester))
 	if err != nil {
 		t.Fatal(err)
 	}

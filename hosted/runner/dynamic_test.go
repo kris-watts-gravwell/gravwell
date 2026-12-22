@@ -136,9 +136,9 @@ func TestNopRunnerLoadsEveryPluginConfig(t *testing.T) {
 func TestDynamicRunnerLoadsEveryPluginConfig(t *testing.T) {
 	dir := t.TempDir()
 	dm, err := dynamic.NewDynamicConfigManager(context.TODO(), dynamic.Config{
-		Webserver:  []string{`10.0.0.1:8080`},
-		Auth_Token: `token`,
-		Storage:    dir,
+		Webserver:       []string{`10.0.0.1:8080`},
+		Credential_File: testCredentialFile(t),
+		Storage:         dir,
 	}, uuid.New(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -244,9 +244,9 @@ func TestConfigsIngesterCountCoversEveryPlugin(t *testing.T) {
 		dir := t.TempDir()
 		var dm dynamic.Manager
 		if dm, err = dynamic.NewDynamicConfigManager(context.TODO(), dynamic.Config{
-			Webserver:  []string{`10.0.0.1:8080`},
-			Auth_Token: `token`,
-			Storage:    dir,
+			Webserver:       []string{`10.0.0.1:8080`},
+			Credential_File: testCredentialFile(t),
+			Storage:         dir,
 		}, uuid.New(), nil); err != nil {
 			t.Fatal(err)
 		}
@@ -272,9 +272,9 @@ func TestConfigsIngesterCountCoversEveryPlugin(t *testing.T) {
 	// and the counts have to add up across all of them at once
 	dir := t.TempDir()
 	dm, err := dynamic.NewDynamicConfigManager(context.TODO(), dynamic.Config{
-		Webserver:  []string{`10.0.0.1:8080`},
-		Auth_Token: `token`,
-		Storage:    dir,
+		Webserver:       []string{`10.0.0.1:8080`},
+		Credential_File: testCredentialFile(t),
+		Storage:         dir,
 	}, uuid.New(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -312,9 +312,9 @@ func TestConfigsIngesterCountCoversEveryPlugin(t *testing.T) {
 func TestDynamicLoadIntoRunnerConfig(t *testing.T) {
 	dir := t.TempDir()
 	dm, err := dynamic.NewDynamicConfigManager(context.TODO(), dynamic.Config{
-		Webserver:  []string{`10.0.0.1:8080`},
-		Auth_Token: `token`,
-		Storage:    dir,
+		Webserver:       []string{`10.0.0.1:8080`},
+		Credential_File: testCredentialFile(t),
+		Storage:         dir,
 	}, uuid.New(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -399,9 +399,9 @@ func TestDynamicLoadIntoRunnerConfig(t *testing.T) {
 func TestDynamicLoadSkipsABadTagAndKeepsGoing(t *testing.T) {
 	dir := t.TempDir()
 	dm, err := dynamic.NewDynamicConfigManager(context.TODO(), dynamic.Config{
-		Webserver:  []string{`127.0.0.1:1`}, // nothing there, this is about the load
-		Auth_Token: `token`,
-		Storage:    dir,
+		Webserver:       []string{`127.0.0.1:1`}, // nothing there, this is about the load
+		Credential_File: testCredentialFile(t),
+		Storage:         dir,
 	}, uuid.New(), nil)
 	if err != nil {
 		t.Fatal(err)

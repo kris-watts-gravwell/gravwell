@@ -26,11 +26,17 @@
 			<h2>Configured runners</h2>
 			<div class="body" id="runners" hx-get="/ui/runners" hx-trigger="load, every 5s"></div>
 		</section>
+		<section class="panel">
+			<h2>Ingester credentials</h2>
+			<div class="body" id="credentials" hx-get="/ui/credentials" hx-trigger="load, every 5s"></div>
+		</section>
 	</div>
 	<section class="panel">
 		<h2>Detail</h2>
 		<div id="detail">
-			<p class="empty">Pick a kind to configure a new runner, or a runner to edit it.</p>
+			<p class="empty">Pick a kind to configure a new runner, or a runner to edit it.
+				An ingester needs a credential before it can connect: create one under
+				Ingester credentials and download its file.</p>
 		</div>
 	</section>
 </main>
@@ -131,7 +137,7 @@
 <p class="empty">No registered ingester matches this runner's assignment, so nothing is tasked with running it.</p>
 {{- else -}}
 <table class="ing">
-	<thead><tr><th></th><th>Ingester</th><th>Class</th><th>Reported</th><th>In this state</th></tr></thead>
+	<thead><tr><th></th><th>Ingester</th><th>Credential</th><th>Class</th><th>Reported</th><th>In this state</th></tr></thead>
 	{{- /* a row with nothing reported is an ingester this runner is tasked to that has
 	       not spoken.  It comes from the stored registrations, so it is there whether or
 	       not anything is connected. */ -}}
@@ -141,12 +147,13 @@
 		<td><span class="dot {{.State}}"
 			title="{{if not .Reported}}tasked, nothing reported{{else if .Error}}rejected{{else}}accepted{{end}}"></span></td>
 		<td class="mono">{{.Ingester}}{{if not .Connected}} <span class="muted">(offline)</span>{{end}}</td>
+		<td class="muted">{{if .Credential}}{{.Credential}}{{else}}none{{end}}</td>
 		<td>{{if .Class}}<span class="chip">{{.Class}}</span>{{else}}<span class="muted">none</span>{{end}}</td>
 		<td class="muted">{{if .Reported}}{{.Updated}}{{else}}not reported{{end}}</td>
 		<td class="muted">{{.Since}}</td>
 	</tr>
 	{{- if .Error }}
-	<tr><td></td><td colspan="4" class="errtext">{{.Error}}</td></tr>
+	<tr><td></td><td colspan="5" class="errtext">{{.Error}}</td></tr>
 	{{- end }}
 	{{- end }}
 	</tbody>
@@ -168,7 +175,7 @@
 <p class="empty">No ingester has ever registered with this server.</p>
 {{- else -}}
 <table class="ing">
-	<thead><tr><th></th><th>UUID</th><th>Class</th><th>Kinds</th><th>Runners</th><th>Last seen</th></tr></thead>
+	<thead><tr><th></th><th>UUID</th><th>Class</th><th>Credential</th><th>Kinds</th><th>Runners</th><th>Last seen</th></tr></thead>
 	<tbody>
 	{{- range . }}
 	<tr>
@@ -176,6 +183,7 @@
 			title="{{if .Connected}}connected{{else}}not connected{{end}}"></span></td>
 		<td class="mono idcell">{{template "ingestericon" .}}{{.UUID}}</td>
 		<td>{{if .Class}}<span class="chip">{{.Class}}</span>{{else}}<span class="muted">none</span>{{end}}</td>
+		<td class="muted">{{if .Credential}}{{.Credential}}{{else}}none{{end}}</td>
 		<td class="muted">{{if .Kinds}}{{.Kinds}}{{else}}none{{end}}</td>
 		<td class="muted">{{if .Tasked}}{{.Tasked}}{{else}}none{{end}}</td>
 		<td class="muted">{{.LastSeen}}</td>
@@ -205,6 +213,21 @@
 			<span class="lbl">Name <span class="req">*</span></span>
 			<span class="hint">The config name, unique within {{.Kind}}.</span>
 			<input type="text" name="name" value="{{.Name}}" required>
+		</label>
+		<label>
+			<span class="lbl">Credential <span class="req">*</span></span>
+			<span class="hint">Only ingesters that connected with this credential are handed the
+				runner. The assignment below narrows which of those receive it.</span>
+			{{- if .Credentials }}
+			<select name="credential" required>
+				<option value="">choose a credential</option>
+				{{- range .Credentials }}
+				<option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.Name}}{{if .Revoked}} (revoked){{end}}</option>
+				{{- end }}
+			</select>
+			{{- else }}
+			<span class="empty">No credential exists yet. Create one under Ingester credentials first.</span>
+			{{- end }}
 		</label>
 		<div class="assign">
 			<span class="lbl">Assignment</span>
@@ -347,5 +370,56 @@
 <div class="listrow">
 	<input type="text" name="var.{{.}}" value="">
 	<button type="button" class="mini" data-remove=".listrow" title="Remove this entry">&minus;</button>
+</div>
+{{end}}
+
+{{- /* The credentials panel.  A credential is a named key and certificate that any number
+       of ingesters share.  Its file is shown once, when it is created or regenerated; the
+       server keeps only the fingerprint. */ -}}
+{{define "credentials"}}
+<p class="hint">Authority {{.Algorithm}} <span class="mono" title="{{.Fingerprint}}">{{slice .Fingerprint 0 16}}&hellip;</span>
+	<a href="/ui/authority.pem">certificate</a></p>
+{{- if not .List }}
+<p class="empty">No credential yet. An ingester cannot connect without one.</p>
+{{- end }}
+{{- range .List }}
+<div class="row cred">
+	<span class="dot {{if .Revoked}}off{{else if .Connected}}on{{else}}off{{end}}"
+		title="{{if .Revoked}}revoked{{else if .Connected}}in use{{else}}no ingester connected{{end}}"></span>
+	<span class="nm">{{.Name}}{{if .Revoked}} <span class="chip off">revoked</span>{{end}}</span>
+	<span class="sub mono" title="{{.Fingerprint}}">{{.Short}}&hellip;</span>
+	<span class="sub">{{.Runners}} runner{{if ne .Runners 1}}s{{end}} &middot; {{.Ingesters}} ingester{{if ne .Ingesters 1}}s{{end}} &middot; {{.Connected}} connected &middot; issued {{.Issued}}</span>
+	<span class="actions">
+		<button type="button" hx-post="/ui/credentials/regenerate?id={{.ID}}" hx-target="#detail"
+			hx-confirm="Regenerate {{.Name}}? The file every ingester holds for it stops working at once.">Regenerate</button>
+		{{- if not .Revoked }}
+		<button type="button" hx-post="/ui/credentials/revoke?id={{.ID}}" hx-target="#detail"
+			hx-confirm="Revoke {{.Name}}? Every ingester using it is disconnected.">Revoke</button>
+		{{- end }}
+		<button class="danger" type="button" hx-post="/ui/credentials/delete?id={{.ID}}" hx-target="#detail"
+			hx-confirm="Delete {{.Name}}?">Delete</button>
+	</span>
+</div>
+{{- end }}
+<form class="newcred" hx-post="/ui/credentials/create" hx-target="#detail">
+	<input type="text" name="name" placeholder="name for a new credential" required>
+	<button class="go" type="submit">Create credential</button>
+</form>
+{{end}}
+
+{{define "credentialfile"}}
+<div class="note ok">{{if .Regenerated}}Regenerated {{.Name}}. The file issued before no longer works
+	{{- if .Closed }}, and {{.Closed}} session{{if ne .Closed 1}}s{{end}} on it {{if eq .Closed 1}}was{{else}}were{{end}} closed{{end}}.
+	{{- else}}Created {{.Name}}.{{end}}</div>
+<div class="credfile">
+	<p><strong>This is the only time this file is shown.</strong> The server does not keep the
+		private key. Save it now; if it is lost, regenerate the credential.</p>
+	<p><a class="go" id="credential-download" download="{{.FileName}}" href="{{.Href}}">Download {{.FileName}}</a></p>
+	<p class="hint">Fingerprint <span class="mono">{{.Fingerprint}}</span>. An ingester logs the
+		fingerprint of the credential it loaded, compare the two to know which file it is running with.</p>
+	<p class="hint">On the ingester, in the <span class="mono">[Dynamic]</span> block:
+		<span class="mono">Credential-File=/opt/gravwell/etc/{{.FileName}}</span>, readable by the
+		ingester's user alone.</p>
+	<textarea class="mono" readonly rows="8" aria-label="credential file">{{.File}}</textarea>
 </div>
 {{end}}

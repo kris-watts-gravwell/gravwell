@@ -30,15 +30,20 @@ const (
 type Config struct {
 	hosted.BaseConfig
 	hosted.SingleTagConfig
-	Queue_URL        string `dynamic:"required"`
-	Region           string `dynamic:"required"`
-	Endpoint         string
-	Credentials_Type string `dynamic:"enum=static|environment|ec2role"`
-	// AKID and Secret are only needed for static credentials.  An empty Credentials-Type
-	// means static, see sqs_common.GetCredentials, so the condition has to match that too
-	// or leaving the type alone would quietly drop the requirement.
-	AKID              string `dynamic:"requiredif=Credentials-Type:|static"`
-	Secret            string `json:"-" dynamic:"secret,requiredif=Credentials-Type:|static"` // DO NOT send this when marshalling
+	Queue_URL string `dynamic:"required"`
+	Region    string `dynamic:"required"`
+	Endpoint  string
+	// Credentials_Type is static, environment or ec2role.  The last two use the AWS
+	// identity of the host the ingester runs on, so the choice is local: a configuration
+	// arriving from a webserver cannot set it, and so can only ever read a queue with the
+	// static key it supplies itself.  Otherwise whoever configures runners could read,
+	// and by reading delete from, any queue this host's role or environment can reach.
+	Credentials_Type string `dynamic:"local"`
+	// AKID and Secret are needed for static credentials, which is the only kind a remote
+	// configuration can use, so that is what the prototype says.  Verify is what decides
+	// for a config file, where environment and ec2role need neither.
+	AKID              string `dynamic:"required"`
+	Secret            string `json:"-" dynamic:"secret,required"` // DO NOT send this when marshalling
 	Ignore_Timestamps bool
 }
 

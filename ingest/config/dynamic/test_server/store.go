@@ -47,20 +47,22 @@ import (
 type Store struct {
 	mtx sync.RWMutex
 
-	// ingesters is what each ingester said about itself when it last registered
-	ingesters map[uuid.UUID]ingesterRecord
+	// ingesters is what each ingester record said about itself when it last registered.
+	// A record is a UUID and a credential together, see server.IngesterKey, so one UUID
+	// stated under two credentials is two of these.
+	ingesters map[server.IngesterKey]ingesterRecord
 
-	// kinds is what each ingester says it can run, by ingester then kind.  Keyed by
-	// ingester because two of them may advertise one kind from different builds and a
+	// kinds is what each ingester record says it can run, by record then kind.  Keyed by
+	// record because two of them may advertise one kind from different builds and a
 	// server has to be able to tell them apart.
-	kinds map[uuid.UUID]map[string][]byte
+	kinds map[server.IngesterKey]map[string][]byte
 
 	// runners is every configured runner, by its own UUID
 	runners map[uuid.UUID][]byte
 
-	// statuses is what each ingester last said about each runner, by ingester then runner.
-	// Nested that way round because a report replaces one ingester's whole set.
-	statuses map[uuid.UUID]map[uuid.UUID]server.StatusRow
+	// statuses is what each ingester record last said about each runner, by record then
+	// runner.  Nested that way round because a report replaces one record's whole set.
+	statuses map[server.IngesterKey]map[uuid.UUID]server.StatusRow
 }
 
 // ingesterRecord is one ingester as this store remembers it.  registered orders the
@@ -76,10 +78,10 @@ var _ server.Store = (*Store)(nil)
 // NewStore builds an empty store.
 func NewStore() *Store {
 	return &Store{
-		ingesters: map[uuid.UUID]ingesterRecord{},
-		kinds:     map[uuid.UUID]map[string][]byte{},
+		ingesters: map[server.IngesterKey]ingesterRecord{},
+		kinds:     map[server.IngesterKey]map[string][]byte{},
 		runners:   map[uuid.UUID][]byte{},
-		statuses:  map[uuid.UUID]map[uuid.UUID]server.StatusRow{},
+		statuses:  map[server.IngesterKey]map[uuid.UUID]server.StatusRow{},
 	}
 }
 
@@ -103,12 +105,13 @@ func decode(blob []byte) (rd dynamic.RunnerDefinition, err error) {
 	return
 }
 
-// ReplaceKinds records the complete set one ingester says it can run, and stamps that
-// ingester's class and last-seen.  The whole set is replaced rather than merged, which is
-// what lets a kind dropped from a build actually disappear.
-func (s *Store) ReplaceKinds(ingester uuid.UUID, class string, kinds []dynamic.RunnerDefinition) error {
-	if ingester == uuid.Nil() {
-		return errors.New("registration has no ingester UUID")
+// ReplaceKinds records the complete set one ingester record says it can run, and stamps
+// that record's class and last-seen.  The whole set is replaced rather than merged, which
+// is what lets a kind dropped from a build actually disappear.  The same UUID's records
+// under other credentials are not touched.
+func (s *Store) ReplaceKinds(key server.IngesterKey, class string, kinds []dynamic.RunnerDefinition) error {
+	if err := key.Check(); err != nil {
+		return fmt.Errorf("registration has %w", err)
 	}
 	// build the replacement before touching anything, so a bad kind half way down the list
 	// leaves the previous registration intact rather than half of a new one
@@ -127,18 +130,18 @@ func (s *Store) ReplaceKinds(ingester uuid.UUID, class string, kinds []dynamic.R
 
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
-	s.kinds[ingester] = next
+	s.kinds[key] = next
 	// remember the ingester itself, which is what lets the interface offer a real list of
 	// UUIDs and classes to assign to rather than asking an operator to type them
-	s.ingesters[ingester] = ingesterRecord{class: class, registered: time.Now()}
+	s.ingesters[key] = ingesterRecord{class: class, registered: time.Now()}
 	return nil
 }
 
-// IngesterKinds lists what one ingester says it can run.
-func (s *Store) IngesterKinds(ingester uuid.UUID) (r []dynamic.RunnerDefinition, err error) {
+// IngesterKinds lists what one ingester record says it can run.
+func (s *Store) IngesterKinds(key server.IngesterKey) (r []dynamic.RunnerDefinition, err error) {
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
-	return s.definitionsLocked(s.kinds[ingester])
+	return s.definitionsLocked(s.kinds[key])
 }
 
 // definitionsLocked decodes a kind set in name order.  The caller holds the lock.
@@ -228,57 +231,61 @@ func (s *Store) KindMetadata() (r map[string]*dynamic.RunnerMetadata, err error)
 	return
 }
 
-// Ingesters lists every ingester that has ever registered, newest first, with the kinds
-// each one advertised.
+// Ingesters lists every ingester record that has ever registered, newest first, with the
+// kinds each one advertised.
 func (s *Store) Ingesters() (r []server.Ingester, err error) {
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
-	for id := range s.ingesters {
-		r = append(r, s.ingesterLocked(id))
+	for key := range s.ingesters {
+		r = append(r, s.ingesterLocked(key))
 	}
 	sortIngesters(r)
 	return
 }
 
-// KindIngesters lists the ingesters that have registered a given kind, which is the set an
-// operator may pin a configuration of that kind to.  Pinning to an ingester that cannot run
+// KindIngesters lists the ingester records that have registered a given kind, which is the
+// set an operator may pin a configuration of that kind to.  Pinning to an ingester that cannot run
 // the kind would produce a configuration that is never delivered.
 func (s *Store) KindIngesters(kind string) (r []server.Ingester, err error) {
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
-	for id, set := range s.kinds {
+	for key, set := range s.kinds {
 		if _, ok := set[kind]; !ok {
 			continue
 		}
-		if _, known := s.ingesters[id]; !known {
+		if _, known := s.ingesters[key]; !known {
 			continue
 		}
-		r = append(r, s.ingesterLocked(id))
+		r = append(r, s.ingesterLocked(key))
 	}
 	sortIngesters(r)
 	return
 }
 
-// ingesterLocked assembles one ingester with the kind names it advertised.  The caller
-// holds the lock.
-func (s *Store) ingesterLocked(id uuid.UUID) server.Ingester {
-	rec := s.ingesters[id]
-	ing := server.Ingester{UUID: id, Class: rec.class, LastSeen: rec.registered}
-	for kind := range s.kinds[id] {
+// ingesterLocked assembles one ingester record with the kind names it advertised.  The
+// caller holds the lock.
+func (s *Store) ingesterLocked(key server.IngesterKey) server.Ingester {
+	rec := s.ingesters[key]
+	ing := server.Ingester{UUID: key.UUID, Credential: key.Credential, Class: rec.class, LastSeen: rec.registered}
+	for kind := range s.kinds[key] {
 		ing.Kinds = append(ing.Kinds, kind)
 	}
 	sort.Strings(ing.Kinds)
 	return ing
 }
 
-// sortIngesters puts the newest first, with the UUID as the tiebreak so that two ingesters
-// registered in the same instant do not swap places between two polls of the same page.
+// sortIngesters puts the newest first, with the UUID and then the credential as the
+// tiebreak so that two records registered in the same instant do not swap places between
+// two polls of the same page.
 func sortIngesters(r []server.Ingester) {
 	sort.Slice(r, func(i, j int) bool {
 		if !r[i].LastSeen.Equal(r[j].LastSeen) {
 			return r[i].LastSeen.After(r[j].LastSeen)
 		}
-		return r[i].UUID.String() < r[j].UUID.String()
+		if r[i].UUID != r[j].UUID {
+			return r[i].UUID.String() < r[j].UUID.String()
+		}
+		return r[i].Credential.String() < r[j].Credential.String()
 	})
 }
 
@@ -299,8 +306,9 @@ func (s *Store) Classes() (r []string, err error) {
 	return
 }
 
-// ForgetIngester removes the registrations, the statuses and the ingester record held under
-// one UUID.  Runners keep their pins, see server.Store.
+// ForgetIngester removes the registrations, the statuses and the ingester records held under
+// one UUID, whatever credential each was filed under.  Runners keep their pins, see
+// server.Store.
 //
 // The cleanup happens whether or not there was an ingester record, and ErrNotFound is
 // decided after it rather than instead of it: rows left under a UUID with no record are
@@ -312,14 +320,47 @@ func (s *Store) ForgetIngester(id uuid.UUID) error {
 	}
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
-	_, known := s.ingesters[id]
-	delete(s.kinds, id)
-	delete(s.statuses, id)
-	delete(s.ingesters, id)
-	if !known {
+	if !s.dropLocked(func(k server.IngesterKey) bool { return k.UUID == id }) {
 		return fmt.Errorf("ingester %v %w", id, server.ErrNotFound)
 	}
 	return nil
+}
+
+// ForgetCredential removes every ingester record filed under one credential, with its
+// registrations and statuses.  The same UUIDs' records under other credentials stay, and
+// runners are not touched, see server.Store.
+func (s *Store) ForgetCredential(credential uuid.UUID) error {
+	if credential == uuid.Nil() {
+		return errors.New("no credential")
+	}
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	s.dropLocked(func(k server.IngesterKey) bool { return k.Credential == credential })
+	return nil
+}
+
+// dropLocked removes every record pick chooses, from all three maps, and reports whether
+// any of them had an ingester record.  Each map is swept on its own: registrations or
+// statuses left under a key with no record are exactly what forgetting is for.  The caller
+// holds the lock.
+func (s *Store) dropLocked(pick func(server.IngesterKey) bool) (known bool) {
+	for key := range s.ingesters {
+		if pick(key) {
+			known = true
+			delete(s.ingesters, key)
+		}
+	}
+	for key := range s.kinds {
+		if pick(key) {
+			delete(s.kinds, key)
+		}
+	}
+	for key := range s.statuses {
+		if pick(key) {
+			delete(s.statuses, key)
+		}
+	}
+	return
 }
 
 // PutRunner records a configured runner.  The UUID is the identity, so saving an edit
@@ -427,7 +468,8 @@ func (s *Store) DeleteRunner(id uuid.UUID) error {
 	return nil
 }
 
-// ReplaceStatuses records what one ingester currently makes of its configurations.
+// ReplaceStatuses records what one ingester record currently makes of its configurations.
+// The same UUID's rows under another credential are not its to replace.
 //
 // The whole set is replaced rather than merged, the same way registrations are.  That is
 // what makes a runner that has come good clear itself: it arrives reported clean and
@@ -437,22 +479,22 @@ func (s *Store) DeleteRunner(id uuid.UUID) error {
 // a screen forever.
 //
 // The since carry-forward is server.MergeStatuses' to decide, not this store's.
-func (s *Store) ReplaceStatuses(ingester uuid.UUID, statuses []dynamic.RunnerStatus) error {
-	if ingester == uuid.Nil() {
-		return errors.New("status report has no ingester UUID")
+func (s *Store) ReplaceStatuses(key server.IngesterKey, statuses []dynamic.RunnerStatus) error {
+	if err := key.Check(); err != nil {
+		return fmt.Errorf("status report has %w", err)
 	}
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
 
-	existing := make([]server.StatusRow, 0, len(s.statuses[ingester]))
-	for _, row := range s.statuses[ingester] {
+	existing := make([]server.StatusRow, 0, len(s.statuses[key]))
+	for _, row := range s.statuses[key] {
 		existing = append(existing, row)
 	}
 	next := map[uuid.UUID]server.StatusRow{}
-	for _, row := range server.MergeStatuses(existing, statuses, ingester, time.Now()) {
+	for _, row := range server.MergeStatuses(existing, statuses, key, time.Now()) {
 		next[row.Runner] = row
 	}
-	s.statuses[ingester] = next
+	s.statuses[key] = next
 	return nil
 }
 
@@ -491,7 +533,10 @@ func (s *Store) RunnerStatuses(id uuid.UUID) (r []server.StatusRow, err error) {
 		if !r[i].Updated.Equal(r[j].Updated) {
 			return r[i].Updated.After(r[j].Updated)
 		}
-		return r[i].Ingester.String() < r[j].Ingester.String()
+		if r[i].Ingester != r[j].Ingester {
+			return r[i].Ingester.String() < r[j].Ingester.String()
+		}
+		return r[i].Credential.String() < r[j].Credential.String()
 	})
 	return
 }

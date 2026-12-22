@@ -60,9 +60,9 @@ func confNames(t *testing.T, dir string) []string {
 func testConfig(t *testing.T) Config {
 	t.Helper()
 	return Config{
-		Webserver:  []string{`10.0.0.1:8080`},
-		Auth_Token: `token`,
-		Storage:    t.TempDir(),
+		Webserver:       []string{`10.0.0.1:8080`},
+		Credential_File: testCredentialFile(t),
+		Storage:         t.TempDir(),
 	}
 }
 
@@ -70,17 +70,26 @@ func testConfig(t *testing.T) Config {
 // optional, so a config that omits it must still validate.
 func TestConfigVerifyRequired(t *testing.T) {
 	dir := t.TempDir()
+	// every case but the one it names is complete, with a credential that really loads,
+	// so each is refused for the member it leaves out and not for a credential that was
+	// never going to parse.  The environment is cleared so that it cannot supply the
+	// credential the third case goes without.
+	cred := testCredentialFile(t)
+	t.Setenv(envIngestControlCredential, ``)
 	for _, tc := range []struct {
 		name string
 		c    Config
+		want string
 	}{
-		{`no webserver`, Config{Auth_Token: `t`, Storage: dir}},
-		{`empty webserver list`, Config{Webserver: []string{}, Auth_Token: `t`, Storage: dir}},
-		{`no auth token`, Config{Webserver: []string{`10.0.0.1`}, Storage: dir}},
-		{`no storage`, Config{Webserver: []string{`10.0.0.1`}, Auth_Token: `t`}},
+		{`no webserver`, Config{Credential_File: cred, Storage: dir}, `webserver`},
+		{`empty webserver list`, Config{Webserver: []string{}, Credential_File: cred, Storage: dir}, `webserver`},
+		{`no credential`, Config{Webserver: []string{`10.0.0.1`}, Storage: dir}, `Credential-File`},
+		{`no storage`, Config{Webserver: []string{`10.0.0.1`}, Credential_File: cred}, `Storage`},
 	} {
 		if err := tc.c.Verify(); err == nil {
 			t.Errorf("%s: expected an error", tc.name)
+		} else if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: refused with %q, which does not name %s", tc.name, err, tc.want)
 		}
 	}
 	c := Config{}
@@ -430,70 +439,6 @@ func TestBadEnumTagsAreRefused(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestAuthTokenFromEnv covers supplying the shared control secret through the environment,
-// which is how a container hands the same value to the webserver and to the ingester
-// without baking a credential into an image.
-func TestAuthTokenFromEnv(t *testing.T) {
-	const fromEnv = `secret-from-the-environment`
-	const fromFile = `secret-from-the-config-file`
-
-	newCfg := func(token string, dir string) *Config {
-		return &Config{
-			Webserver:  []string{`127.0.0.1:80`},
-			Auth_Token: token,
-			Storage:    dir,
-		}
-	}
-
-	t.Run(`fills in an absent token`, func(t *testing.T) {
-		t.Setenv(envIngestControlAuth, fromEnv)
-		c := newCfg(``, t.TempDir())
-		if err := c.Verify(); err != nil {
-			t.Fatalf("a config whose token comes from the environment was refused: %v", err)
-		}
-		if c.Auth_Token != fromEnv {
-			t.Fatalf("token is %q, expected the environment's %q", c.Auth_Token, fromEnv)
-		}
-	})
-
-	t.Run(`the config file wins`, func(t *testing.T) {
-		// same precedence as every other secret here: the environment fills in a value
-		// that is absent, it does not override one an operator wrote down
-		t.Setenv(envIngestControlAuth, fromEnv)
-		c := newCfg(fromFile, t.TempDir())
-		if err := c.Verify(); err != nil {
-			t.Fatal(err)
-		}
-		if c.Auth_Token != fromFile {
-			t.Fatalf("token is %q, the environment overrode the config file", c.Auth_Token)
-		}
-	})
-
-	t.Run(`still required when neither supplies it`, func(t *testing.T) {
-		t.Setenv(envIngestControlAuth, ``)
-		c := newCfg(``, t.TempDir())
-		if err := c.Verify(); err == nil {
-			t.Fatal("a config with no token from either source was accepted")
-		}
-	})
-
-	t.Run(`the environment alone does not enable dynamic config`, func(t *testing.T) {
-		// an ingester whose configuration never asked for dynamic config must not be
-		// switched into it by an environment variable that happens to be set
-		t.Setenv(envIngestControlAuth, fromEnv)
-		var c Config
-		if c.Enabled() {
-			t.Fatal("an empty config reports itself enabled")
-		}
-		if err := c.Verify(); err != nil {
-			t.Fatalf("verifying a disabled config failed: %v", err)
-		}
-		if c.Auth_Token != `` {
-			t.Fatalf("a disabled config picked up a token %q from the environment", c.Auth_Token)
-		}
-	})
 }
 
 // TestSyncSweepsConfigsDeletedWhileDown is the restart case.

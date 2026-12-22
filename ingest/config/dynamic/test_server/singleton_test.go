@@ -14,7 +14,6 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/gravwell/gravwell/v4/client"
 	"github.com/gravwell/gravwell/v4/hosted/plugins/tester"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/rpc"
@@ -23,26 +22,13 @@ import (
 // dialID connects as an ingester with a chosen UUID.
 func (h *harness) dialID(t *testing.T, id uuid.UUID) *rpc.Session {
 	t.Helper()
-	ctx, cf := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cf()
-	s, err := rpc.Dial(ctx, rpc.ClientConfig{
-		Webserver:    h.ts.URL,
-		Path:         client.INGESTERS_CONTROL_URL,
-		Token:        testSecret,
-		ID:           id,
-		Class:        `test`,
-		PingInterval: -1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	return s
+	return h.dialWith(t, h.cred, id, `test`, nil)
 }
 
-// TestSecondSessionForAUUIDClosesTheFirst covers two live sessions claiming one UUID, a
-// cloned host or anyone holding the token.  Left open, the first keeps polling untracked:
-// both receive a singleton pinned to that UUID and pushes skip one of them.
+// TestSecondSessionForAUUIDClosesTheFirst covers two live sessions on one credential
+// claiming one UUID, a cloned host or any other holder of that credential.  Left open, the
+// first keeps polling untracked: both receive a singleton pinned to that UUID and pushes
+// skip one of them.
 func TestSecondSessionForAUUIDClosesTheFirst(t *testing.T) {
 	h := newHarness(t)
 	id := uuid.New()
@@ -82,11 +68,11 @@ func newSlowManager(t *testing.T, h *harness, id uuid.UUID) (dynamic.Manager, st
 	t.Helper()
 	storage := t.TempDir()
 	m, err := dynamic.NewDynamicConfigManager(context.TODO(), dynamic.Config{
-		Webserver:     []string{h.ts.URL},
-		Auth_Token:    testSecret,
-		Storage:       storage,
-		Class:         `edge`,
-		Poll_Interval: `1h`,
+		Webserver:       []string{h.ts.URL},
+		Credential_File: h.cred.path(t),
+		Storage:         storage,
+		Class:           `edge`,
+		Poll_Interval:   `1h`,
 	}, id, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -110,12 +96,12 @@ func TestRepinnedSingletonLeavesTheOldOwner(t *testing.T) {
 	_, aDir := newSlowManager(t, h, a)
 	_, bDir := newSlowManager(t, h, b)
 	waitFor(t, `both registrations to reach the server`, func() bool {
-		ka, _ := h.store.IngesterKinds(a)
-		kb, _ := h.store.IngesterKinds(b)
+		ka, _ := h.store.IngesterKinds(h.key(a))
+		kb, _ := h.store.IngesterKinds(h.key(b))
 		return len(ka) == 1 && len(kb) == 1
 	})
 
-	rd := testerRunner(t, uuid.New(), `beat`, `1s`)
+	rd := h.bind(testerRunner(t, uuid.New(), `beat`, `1s`))
 	rd.Singleton = true
 	rd.Assigned = &dynamic.Assignment{UUIDs: []uuid.UUID{a}}
 	if err := h.store.PutRunner(rd); err != nil {

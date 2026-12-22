@@ -241,3 +241,15 @@ input[type=text]:focus, input[type=number]:focus, textarea:focus, select:focus {
    so it is spelled out under the label */
 .hint.cond { color: var(--muted); font-style: italic; }
 select[multiple] { min-height: 5.5rem; }
+
+/* ingester credentials.  A row here is a line of text with its own buttons rather than
+   one big button, so it does not take the pointer or the hover of a clickable row. */
+.row.cred { display: grid; grid-template-columns: auto 1fr; gap: .15rem .5rem; align-items: center; cursor: default; }
+.row.cred .sub, .row.cred .actions { grid-column: 2; }
+.row.cred .actions button { font-size: 12px; padding: .15rem .5rem; }
+.chip.off { color: var(--bad); }
+form.newcred { display: flex; gap: .5rem; padding: .6rem .8rem; }
+form.newcred input { flex: 1; }
+.credfile { padding: 0 .8rem .8rem; }
+.credfile textarea { width: 100%; font-size: 11px; }
+.credfile a.go { display: inline-block; padding: .4rem .8rem; border-radius: 6px; text-decoration: none; }

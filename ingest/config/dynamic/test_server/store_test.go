@@ -32,6 +32,14 @@ func only(t *testing.T, s *Store, runner uuid.UUID) server.StatusRow {
 	return rows[0]
 }
 
+// storeCredential is the credential the records in these tests are filed under.
+var storeCredential = uuid.MustParse(`3e9b1c47-5d2a-4f80-9c6e-71a2b3c4d5e6`)
+
+// storeKey is the record one ingester UUID has under storeCredential.
+func storeKey(id uuid.UUID) server.IngesterKey {
+	return server.IngesterKey{UUID: id, Credential: storeCredential}
+}
+
 // TestReplaceStatuses covers the replace semantics the whole design leans on: a report is
 // the complete truth for one ingester, so clearing needs no retraction, and one ingester
 // can never speak for another.
@@ -41,7 +49,7 @@ func TestReplaceStatuses(t *testing.T) {
 	r1, r2 := uuid.New(), uuid.New()
 
 	// A reports one failing runner and one clean one
-	if err := s.ReplaceStatuses(inA, []dynamic.RunnerStatus{
+	if err := s.ReplaceStatuses(storeKey(inA), []dynamic.RunnerStatus{
 		{UUID: r1, Kind: `Tester`, Name: `beat`, Error: `missing unit in duration "3"`},
 		{UUID: r2, Kind: `Tester`, Name: `other`},
 	}); err != nil {
@@ -57,7 +65,7 @@ func TestReplaceStatuses(t *testing.T) {
 	firstSeen := bad.Since
 
 	// the same failure again keeps its clock running, so a row can answer "for how long"
-	if err := s.ReplaceStatuses(inA, []dynamic.RunnerStatus{
+	if err := s.ReplaceStatuses(storeKey(inA), []dynamic.RunnerStatus{
 		{UUID: r1, Kind: `Tester`, Name: `beat`, Error: `missing unit in duration "3"`},
 		{UUID: r2, Kind: `Tester`, Name: `other`},
 	}); err != nil {
@@ -72,7 +80,7 @@ func TestReplaceStatuses(t *testing.T) {
 	}
 
 	// a different message is a different state and does start the clock again
-	if err := s.ReplaceStatuses(inA, []dynamic.RunnerStatus{
+	if err := s.ReplaceStatuses(storeKey(inA), []dynamic.RunnerStatus{
 		{UUID: r1, Kind: `Tester`, Name: `beat`, Error: `something else entirely`},
 	}); err != nil {
 		t.Fatal(err)
@@ -89,7 +97,7 @@ func TestReplaceStatuses(t *testing.T) {
 	}
 
 	// B reporting clean does not touch what A said, they are separate opinions
-	if err := s.ReplaceStatuses(inB, []dynamic.RunnerStatus{{UUID: r1, Kind: `Tester`, Name: `beat`}}); err != nil {
+	if err := s.ReplaceStatuses(storeKey(inB), []dynamic.RunnerStatus{{UUID: r1, Kind: `Tester`, Name: `beat`}}); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.RunnerStatuses(r1)
@@ -108,7 +116,7 @@ func TestReplaceStatuses(t *testing.T) {
 	}
 
 	// A comes good, and the error clears with nothing having to retract it
-	if err := s.ReplaceStatuses(inA, []dynamic.RunnerStatus{{UUID: r1, Kind: `Tester`, Name: `beat`}}); err != nil {
+	if err := s.ReplaceStatuses(storeKey(inA), []dynamic.RunnerStatus{{UUID: r1, Kind: `Tester`, Name: `beat`}}); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err = s.RunnerStatuses(r1); err != nil {
@@ -121,7 +129,7 @@ func TestReplaceStatuses(t *testing.T) {
 	}
 
 	// an ingester with nothing to say clears itself entirely
-	if err := s.ReplaceStatuses(inA, nil); err != nil {
+	if err := s.ReplaceStatuses(storeKey(inA), nil); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err = s.RunnerStatuses(r1); err != nil {
@@ -131,7 +139,7 @@ func TestReplaceStatuses(t *testing.T) {
 	}
 
 	// a report from nobody is refused rather than filed under the nil UUID
-	if err = s.ReplaceStatuses(uuid.Nil(), nil); err == nil {
+	if err = s.ReplaceStatuses(storeKey(uuid.Nil()), nil); err == nil {
 		t.Error(`a status report with no ingester UUID should be refused`)
 	}
 }
@@ -152,7 +160,7 @@ func TestDeleteRunnerClearsStatuses(t *testing.T) {
 	if err = s.PutRunner(rd); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.ReplaceStatuses(ingester, []dynamic.RunnerStatus{
+	if err = s.ReplaceStatuses(storeKey(ingester), []dynamic.RunnerStatus{
 		{UUID: runner, Kind: `Tester`, Name: `beat`, Error: `boom`},
 	}); err != nil {
 		t.Fatal(err)
@@ -241,7 +249,7 @@ func TestDeleteRunnerIsAtomic(t *testing.T) {
 	}
 	put(live, `live`)
 	put(other, `other`)
-	if err := s.ReplaceStatuses(ingester, []dynamic.RunnerStatus{
+	if err := s.ReplaceStatuses(storeKey(ingester), []dynamic.RunnerStatus{
 		{UUID: live, Kind: `Tester`, Name: `live`, Error: `boom`},
 		{UUID: other, Kind: `Tester`, Name: `other`},
 	}); err != nil {

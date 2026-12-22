@@ -10,7 +10,7 @@ package rpc
 
 import (
 	"bytes"
-	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"net"
 	"net/http/httptest"
@@ -23,8 +23,8 @@ import (
 // The capture has to be decoded rather than grepped.  RFC 6455 requires a client to mask
 // every frame it sends, so a client to server payload is XORed with a per frame key and a
 // plaintext search of the raw stream would find nothing no matter what was in it.  A test
-// that searched the raw bytes would pass even if the token were sent in the clear, so the
-// frames are parsed and unmasked here and the assertions run against the payloads.
+// that searched the raw bytes would pass even if a private key were sent in the clear, so
+// the frames are parsed and unmasked here and the assertions run against the payloads.
 type recorder struct {
 	mtx sync.Mutex
 	c2s bytes.Buffer // read by the server, masked by the client
@@ -170,6 +170,9 @@ func newRecordingServer(t *testing.T, cfg ServerConfig) (*httptest.Server, *reco
 	if cfg.AuthRateWindow == 0 {
 		cfg.AuthRateWindow = -1 // capture tests reconnect immediately, see newHarness
 	}
+	if cfg.Identity == nil {
+		cfg.Identity = testIdentity
+	}
 	srv, err := NewServer(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -185,27 +188,36 @@ func newRecordingServer(t *testing.T, cfg ServerConfig) (*httptest.Server, *reco
 // TestRecorderDecodesMaskedFrames guards the guard.  If frame decoding silently stopped
 // working, every assertion built on it would pass against an empty capture, so prove that
 // a known client to server payload comes back out of the recorder in the clear.
+//
+// Very little a client sends is in the clear any more.  Its response and every frame
+// after it are sealed, which leaves the hello, and the one thing in a hello a test can
+// choose is the nonce: it is 32 bytes of the client's choosing and travels as base64 in
+// the JSON.  The real client picks its own at random, so the hello is sent by hand.
 func TestRecorderDecodesMaskedFrames(t *testing.T) {
-	const canary = `CANARY-VALUE-IN-A-CLIENT-TO-SERVER-FRAME`
-	ts, rec := newRecordingServer(t, ServerConfig{Token: testToken, Handlers: echoMux(t)})
-	sess, err := Dial(context.TODO(), ClientConfig{
-		Webserver: ts.URL, Token: testToken, Class: canary, PingInterval: -1,
-	})
-	if err != nil {
-		t.Fatal(err)
+	canary := []byte(`CANARY-NONCE-IN-A-CLIENT-HELLO!!`)
+	if !validNonce(canary) {
+		t.Fatalf("the canary is %d bytes, it has to pass for a nonce", len(canary))
 	}
-	defer sess.Close()
-	if err = sess.Ping(context.TODO()); err != nil {
-		t.Fatal(err)
-	}
+	onWire := []byte(base64.StdEncoding.EncodeToString(canary))
+	ts, rec := newRecordingServer(t, ServerConfig{})
+	hello, share := newRawHello(t)
+	hello.Nonce = canary
+	// the server answering is what says it read the hello, and so that the recorder
+	// has it
+	rc := rawHello(t, ts, hello, share)
+	rc.conn.Close()
 
-	// the class travels in the hello, which is a client to server frame and therefore
-	// masked.  It must be invisible raw and visible decoded, otherwise the recorder is
-	// not proving anything about that direction.
-	if bytes.Contains([]byte(rec.Raw()), []byte(canary)) {
+	// the hello is a client to server frame and therefore masked.  The nonce must be
+	// invisible raw and visible decoded, otherwise the recorder is not proving anything
+	// about that direction.
+	if bytes.Contains([]byte(rec.Raw()), onWire) {
 		t.Error(`the canary was readable in the raw stream, client frames are not masked?`)
 	}
-	if !bytes.Contains([]byte(rec.Joined()), []byte(canary)) {
+	if !bytes.Contains([]byte(rec.Joined()), onWire) {
 		t.Fatal(`the recorder cannot decode client to server frames, every capture based test is vacuous`)
+	}
+	// and the search the capture tests are built on sees through the base64
+	if !inViews(wireViews(rec.Payloads()...), canary) {
+		t.Error(`a nonce that crossed the wire in the clear was not found by the capture search`)
 	}
 }

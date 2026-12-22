@@ -25,15 +25,23 @@ import (
 // way to know the two halves agree.  The dynamic package's own tests cannot do it without
 // importing this one, and this one already imports that.
 
-// newManager stands up a DynamicConfigManager pointed at the test server.
+// newManager stands up a DynamicConfigManager pointed at the test server, holding the
+// harness's credential.
 func newManager(t *testing.T, h *harness, id uuid.UUID, class string) (dynamic.Manager, string) {
+	t.Helper()
+	return newManagerOn(t, h, h.cred, id, class)
+}
+
+// newManagerOn is newManager for an ingester holding a credential of the test's choosing.
+// The manager takes its credential the way an ingester does, from a file.
+func newManagerOn(t *testing.T, h *harness, cred testCred, id uuid.UUID, class string) (dynamic.Manager, string) {
 	t.Helper()
 	storage := t.TempDir()
 	m, err := dynamic.NewDynamicConfigManager(context.TODO(), dynamic.Config{
-		Webserver:  []string{h.ts.URL},
-		Auth_Token: testSecret,
-		Storage:    storage,
-		Class:      class,
+		Webserver:       []string{h.ts.URL},
+		Credential_File: cred.path(t),
+		Storage:         storage,
+		Class:           class,
 		// the tests wait on outcomes, so poll fast rather than sit out the default
 		Poll_Interval: `1s`,
 	}, id, nil)
@@ -76,20 +84,20 @@ func TestManagerRegistersAndSyncs(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, `the registration to reach the server`, func() bool {
-		kinds, err := h.store.IngesterKinds(id)
+		kinds, err := h.store.IngesterKinds(h.key(id))
 		return err == nil && len(kinds) == 1 && kinds[0].Kind == `testplugin`
 	})
 
 	// the registration is filed under this ingester, which is what lets a webserver tell
 	// two ingesters apart
-	kinds, err := h.store.IngesterKinds(id)
+	kinds, err := h.store.IngesterKinds(h.key(id))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if kinds[0].Name != `` || kinds[0].UUID != uuid.Nil() {
 		t.Errorf("a registration should carry no identity, got %+v", kinds[0])
 	}
-	if others, err := h.store.IngesterKinds(uuid.New()); err != nil {
+	if others, err := h.store.IngesterKinds(h.key(uuid.New())); err != nil {
 		t.Fatal(err)
 	} else if len(others) != 0 {
 		t.Error(`registrations leaked across ingesters`)
@@ -113,7 +121,7 @@ func TestManagerRegistersAndSyncs(t *testing.T) {
 		t.Fatal(err)
 	}
 	rd.UUID = uuid.New()
-	if err = h.store.PutRunner(rd); err != nil {
+	if err = h.store.PutRunner(h.bind(rd)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -172,7 +180,7 @@ func TestManagerSyncsChangesAndDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	rd.UUID = uuid.New()
-	if err = h.store.PutRunner(rd); err != nil {
+	if err = h.store.PutRunner(h.bind(rd)); err != nil {
 		t.Fatal(err)
 	}
 	pth := filepath.Join(storage, `testplugin_prod_`+rd.UUID.String()+`.conf`)
@@ -209,7 +217,7 @@ func TestManagerSyncsChangesAndDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed.UUID = rd.UUID
-	if err = h.store.PutRunner(changed); err != nil {
+	if err = h.store.PutRunner(h.bind(changed)); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -259,7 +267,7 @@ func TestManagerOnlyTakesWhatItCanRun(t *testing.T) {
 		}
 		rd.UUID = uuid.New()
 		rd.Assigned = a
-		if err = h.store.PutRunner(rd); err != nil {
+		if err = h.store.PutRunner(h.bind(rd)); err != nil {
 			t.Fatal(err)
 		}
 		return rd
@@ -298,11 +306,16 @@ func TestManagerOnlyTakesWhatItCanRun(t *testing.T) {
 // stop the manager from coming up, and that it recovers on its own once the server
 // appears.
 func TestManagerBacksOffWhenTheServerIsDown(t *testing.T) {
+	// a credential is needed to start at all, and any will do: nothing answers to check it
+	creds, err := NewCredentials()
+	if err != nil {
+		t.Fatal(err)
+	}
 	// a port nothing is listening on
 	m, err := dynamic.NewDynamicConfigManager(context.TODO(), dynamic.Config{
-		Webserver:  []string{`127.0.0.1:1`},
-		Auth_Token: testSecret,
-		Storage:    t.TempDir(),
+		Webserver:       []string{`127.0.0.1:1`},
+		Credential_File: newCred(t, creds, `nobody`).path(t),
+		Storage:         t.TempDir(),
 	}, uuid.New(), nil)
 	if err != nil {
 		t.Fatalf("an unreachable webserver should not stop the manager from starting: %v", err)
@@ -335,15 +348,16 @@ func TestManagerBacksOffWhenTheServerIsDown(t *testing.T) {
 	}
 }
 
-// TestManagerRejectsBadToken checks that a manager pointed at a server it cannot
-// authenticate against stays up and simply never syncs.
-func TestManagerRejectsBadToken(t *testing.T) {
+// TestManagerRejectsBadCredential checks that a manager pointed at a server it cannot
+// authenticate against stays up and simply never syncs.  Its credential file is a forgery
+// of the one in service: the right credential ID, signed by somebody else.
+func TestManagerRejectsBadCredential(t *testing.T) {
 	h := newHarness(t)
 	storage := t.TempDir()
 	m, err := dynamic.NewDynamicConfigManager(context.TODO(), dynamic.Config{
-		Webserver:  []string{h.ts.URL},
-		Auth_Token: `the-wrong-token`,
-		Storage:    storage,
+		Webserver:       []string{h.ts.URL},
+		Credential_File: forgedCred(t, h.creds, h.cred.ID).path(t),
+		Storage:         storage,
 	}, uuid.New(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -359,7 +373,7 @@ func TestManagerRejectsBadToken(t *testing.T) {
 	}
 	rd, _ := dynamic.MapRunnerDefinition(`testplugin`, `prod`, pluginConfig{})
 	rd.UUID = uuid.New()
-	if err = h.store.PutRunner(rd); err != nil {
+	if err = h.store.PutRunner(h.bind(rd)); err != nil {
 		t.Fatal(err)
 	}
 

@@ -45,9 +45,9 @@ type loadedRunner struct {
 func newTestManager(t *testing.T) *DynamicConfigManager {
 	t.Helper()
 	c := Config{
-		Webserver:  []string{`10.0.0.1:8080`},
-		Auth_Token: `token`,
-		Storage:    t.TempDir(),
+		Webserver:       []string{`10.0.0.1:8080`},
+		Credential_File: testCredentialFile(t),
+		Storage:         t.TempDir(),
 	}
 	m, err := NewDynamicConfigManager(context.Background(), c, uuid.New(), nil)
 	if err != nil {
@@ -82,13 +82,13 @@ func TestNewDynamicConfigManager(t *testing.T) {
 	// a config that cannot validate must not produce a manager.  Config.Enabled gates
 	// this, a wholly empty config is disabled rather than invalid, so break one that has
 	// been partly filled in
-	bad := Config{Webserver: []string{`10.0.0.1:8080`}} // no Auth-Token, no Storage
+	bad := Config{Webserver: []string{`10.0.0.1:8080`}} // no Credential-File, no Storage
 	if _, err := NewDynamicConfigManager(context.Background(), bad, uuid.New(), nil); err == nil {
 		t.Error(`an invalid config should not produce a manager`)
 	}
 
 	// a nil context and a nil logger are both filled in
-	c := Config{Webserver: []string{`10.0.0.1:8080`}, Auth_Token: `token`, Storage: t.TempDir()}
+	c := Config{Webserver: []string{`10.0.0.1:8080`}, Credential_File: testCredentialFile(t), Storage: t.TempDir()}
 	m, err := NewDynamicConfigManager(context.TODO(), c, uuid.New(), nil)
 	if err != nil {
 		t.Fatal(err)

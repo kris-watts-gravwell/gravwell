@@ -151,8 +151,15 @@ type RunnerDefinition struct {
 	UUID      uuid.UUID `json:",omitzero"`
 	Singleton bool      // each configuration of this Kind is delivered to exactly one runner, see RunnerQuery.Matches
 	Variables []Variable
-	Assigned  *Assignment     `json:",omitempty"`         // optional asisgnment for this config, will be empty for empty config prototypes
-	Metadata  *RunnerMetadata `json:"metadata,omitempty"` // optional metadata for the runner which may contain an icon (svg) and/or documentation links
+	Assigned  *Assignment `json:",omitempty"` // optional asisgnment for this config, will be empty for empty config prototypes
+
+	// CredentialID is the credential this configuration is bound to.  It is the
+	// webserver's: only an ingester that connected with that credential is handed the
+	// configuration, see RunnerQuery.Matches, and one bound to none is handed to nobody.
+	// An ingester has no use for it and it is never written to a config file.
+	CredentialID uuid.UUID `json:",omitzero"`
+
+	Metadata *RunnerMetadata `json:"metadata,omitempty"` // optional metadata for the runner which may contain an icon (svg) and/or documentation links
 }
 
 type DocLink struct {

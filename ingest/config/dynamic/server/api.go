@@ -39,10 +39,22 @@ type API struct {
 	// pools answers what pools an ingester is in, see WithPoolMembership.  Nil means
 	// nobody is in any pool.
 	pools func(uuid.UUID) ([]string, error)
+	// creds says which credentials are current, see WithCredentials.  Nil means every
+	// credential the authority issued is accepted.
+	creds CredentialStore
 	lgr   *log.Logger
 
 	mtx       sync.RWMutex
-	ingesters map[uuid.UUID]*rpc.Session
+	ingesters map[IngesterKey]*rpc.Session
+}
+
+// SessionKey is the ingester record a session reads and writes: the UUID it stated and the
+// credential it proved.  Sessions are tracked under it too, so a newer session replaces an
+// older one only within a credential, where every holder is trusted alike.  Tracked by UUID
+// alone, a holder of one credential could state the UUID of an ingester on another and
+// have that ingester's session closed as the older of the two.
+func SessionKey(s *rpc.Session) IngesterKey {
+	return IngesterKey{UUID: s.ID(), Credential: s.Credential()}
 }
 
 // Option adjusts an API at construction.  Anything that varies by deployment goes through
@@ -76,7 +88,7 @@ func NewAPI(store ProtocolStore, lgr *log.Logger, opts ...Option) *API {
 		store:     store,
 		full:      full,
 		lgr:       lgr,
-		ingesters: map[uuid.UUID]*rpc.Session{},
+		ingesters: map[IngesterKey]*rpc.Session{},
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -113,12 +125,13 @@ func (a *API) Mux() (m *rpc.Mux, err error) {
 // OnSession tracks a connected ingester for the life of its session, so the UI has
 // somewhere to push a config change.
 //
-// One UUID has one session.  A new one replaces whatever was tracked for its UUID and the
-// old one is closed.  Usually the old one is already dead, a reconnect after a dropped
-// connection, but nothing guarantees that: a cloned host carrying the same Ingester-UUID,
-// or anyone holding the token, can authenticate as a UUID that is already connected.  Left
-// open, the old session keeps polling untracked, so both receive a singleton pinned to
-// that UUID, pushes skip one of them, and ForgetIngester believes it is not connected.
+// Within a credential one UUID has one session, see SessionKey.  A new one replaces
+// whatever was tracked for it and the old one is closed.  Usually the old one is already
+// dead, a reconnect after a dropped connection, but nothing guarantees that: a cloned host
+// carrying the same Ingester-UUID and credential, or any other holder of the credential,
+// can state a UUID that is already connected.  Left open, the old session keeps polling
+// untracked, so both receive a singleton pinned to that UUID, pushes skip one of them, and
+// ForgetIngester believes it is not connected.
 func (a *API) OnSession(s *rpc.Session) {
 	id := s.ID()
 	if _, ok := a.track(s); !ok {
@@ -145,14 +158,14 @@ func (a *API) OnSession(s *rpc.Session) {
 // The loser is closed.  first reports that s was not tracked before this call, and ok
 // that s is the tracked session afterwards.
 func (a *API) track(s *rpc.Session) (first, ok bool) {
-	id := s.ID()
+	id, key := s.ID(), SessionKey(s)
 	a.mtx.Lock()
-	cur, tracked := a.ingesters[id]
+	cur, tracked := a.ingesters[key]
 	switch {
 	case cur == s:
 		ok = true
 	case !tracked || s.NewerThan(cur):
-		a.ingesters[id] = s
+		a.ingesters[key] = s
 		first, ok = true, true
 	}
 	a.mtx.Unlock()
@@ -177,8 +190,8 @@ func (a *API) track(s *rpc.Session) (first, ok bool) {
 // untrack drops s from the tracked set unless a newer session has already replaced it.
 func (a *API) untrack(s *rpc.Session) {
 	a.mtx.Lock()
-	if cur, ok := a.ingesters[s.ID()]; ok && cur == s {
-		delete(a.ingesters, s.ID())
+	if cur, ok := a.ingesters[SessionKey(s)]; ok && cur == s {
+		delete(a.ingesters, SessionKey(s))
 	}
 	a.mtx.Unlock()
 }
@@ -187,9 +200,9 @@ func (a *API) untrack(s *rpc.Session) {
 // currently talking to this server.
 var ErrIngesterConnected = errors.New("ingester is connected")
 
-// ForgetIngester drops what an ingester this server is not currently talking to has
-// reported: its registrations and its statuses, and depending on the store its record
-// (see Store.ForgetIngester).
+// ForgetIngester drops an ingester this server is not currently talking to: its records
+// under every credential, with their registrations and statuses (see
+// Store.ForgetIngester).
 //
 // A connected one is refused.  Both delivery paths take an ingester's kinds from its
 // registrations, so forgetting a live ingester would stop its polls and pushes alike
@@ -209,8 +222,11 @@ func (a *API) ForgetIngester(id uuid.UUID) error {
 	// write already under way finishes first, see hold
 	a.mtx.Lock()
 	defer a.mtx.Unlock()
-	if _, ok := a.ingesters[id]; ok {
-		return fmt.Errorf("%w %v, stop or disconnect it first", ErrIngesterConnected, id)
+	// under any credential: forgetting covers this UUID's record under every one
+	for key := range a.ingesters {
+		if key.UUID == id {
+			return fmt.Errorf("%w %v, stop or disconnect it first", ErrIngesterConnected, id)
+		}
 	}
 	if err := a.full.ForgetIngester(id); err != nil {
 		return err
@@ -229,13 +245,14 @@ func (a *API) Connected() (r []*rpc.Session) {
 	return
 }
 
-// registerKinds stores everything an ingester says it can run, keyed by that ingester.
+// registerKinds stores everything an ingester says it can run, filed under its session's
+// record: the UUID it stated and the credential it proved, see IngesterKey.
 //
-// The identity comes from the session rather than from the body.  The handshake is what
-// proves who the peer is, so a body that claims a different UUID is ignored rather than
-// believed, otherwise any authenticated ingester could overwrite another's registrations.
+// The identity comes from the session rather than from the body, so a body that claims a
+// different UUID is ignored rather than believed.  The credential in the key is what stops
+// a holder of another credential that states the same UUID from overwriting these.
 func (a *API) registerKinds(ctx context.Context, params json.RawMessage) (any, error) {
-	id, ok := sessionID(ctx)
+	key, ok := sessionRecord(ctx)
 	if !ok {
 		return nil, fmt.Errorf("no session identity")
 	}
@@ -255,13 +272,15 @@ func (a *API) registerKinds(ctx context.Context, params json.RawMessage) (any, e
 	if err != nil {
 		return nil, err
 	}
-	err = a.store.ReplaceKinds(id, class, req.Kinds)
-	release()
-	if err != nil {
+	// deferred, a store that panics must not leave the lock held: the panic is recovered
+	// by the session, and every later claim and forget would wait on it forever
+	defer release()
+	if err = a.store.ReplaceKinds(key, class, req.Kinds); err != nil {
 		return nil, err
 	}
 	a.lgr.Info("registered kinds",
-		log.KV("ingester", id),
+		log.KV("ingester", key.UUID),
+		log.KV("credential", key.Credential),
 		log.KV("class", class),
 		log.KV("count", len(req.Kinds)))
 	return map[string]any{`ok`: true}, nil
@@ -281,20 +300,23 @@ func (a *API) listRunners(ctx context.Context, params json.RawMessage) (any, err
 	// ingester would just claim to be someone it is not.  No session identity, or the
 	// nil one, gets nothing: every other handler refuses it, and this one hands out the
 	// configurations.
-	id, ok := sessionID(ctx)
+	key, ok := sessionRecord(ctx)
 	if !ok {
 		return nil, fmt.Errorf("no session identity")
 	} else if err := a.claim(ctx); err != nil {
 		return nil, err
 	}
 	sess, _ := rpc.SessionFrom(ctx)
-	q.ID = id
+	q.ID = key.UUID
 	q.Class = sess.Class()
+	// the credential is the session's too, and unlike the UUID and class it is proven.
+	// It decides which runners exist for this ingester at all, see RunnerQuery.Matches.
+	q.CredentialID = key.Credential
 	// the kinds are the ones this ingester registered, see RunnerQuery: the body can
 	// only narrow them.  Taking the body's word would hand configurations to an ingester
 	// that never registered, or that was forgotten, which is the rule the catalog and
 	// the push path already follow.
-	kinds, err := a.store.IngesterKinds(q.ID)
+	kinds, err := a.store.IngesterKinds(key)
 	if err != nil {
 		return nil, err
 	}
@@ -337,10 +359,12 @@ func (a *API) listRunners(ctx context.Context, params json.RawMessage) (any, err
 // registerKinds takes it from there: otherwise any authenticated ingester could plant a
 // failure against another one's name, or clear a real one.
 //
-// The report is the complete set for that ingester, so it replaces rather than merges,
-// which is what lets a runner that has come good clear itself.
+// The report is the complete set for that ingester record, so it replaces rather than
+// merges, which is what lets a runner that has come good clear itself.  It replaces only
+// the session's own record: the same UUID's rows under another credential are not its to
+// clear.
 func (a *API) reportStatus(ctx context.Context, params json.RawMessage) (any, error) {
-	id, ok := sessionID(ctx)
+	key, ok := sessionRecord(ctx)
 	if !ok {
 		return nil, fmt.Errorf("no session identity")
 	}
@@ -354,10 +378,18 @@ func (a *API) reportStatus(ctx context.Context, params json.RawMessage) (any, er
 	if err != nil {
 		return nil, err
 	}
-	err = a.store.ReplaceStatuses(id, req.Statuses)
-	release()
+	defer release() // deferred for the same reason as in registerKinds
+	statuses, dropped, err := a.ownStatuses(ctx, req.Statuses)
 	if err != nil {
 		return nil, err
+	}
+	req.Statuses = statuses
+	if err = a.store.ReplaceStatuses(key, req.Statuses); err != nil {
+		return nil, err
+	}
+	if dropped > 0 {
+		a.lgr.Warn("dropped statuses for runners bound to another credential",
+			log.KV("ingester", key.UUID), log.KV("credential", key.Credential), log.KV("dropped", dropped))
 	}
 	var bad int
 	for _, rs := range req.Statuses {
@@ -366,10 +398,42 @@ func (a *API) reportStatus(ctx context.Context, params json.RawMessage) (any, er
 		}
 	}
 	a.lgr.Info("recorded runner status",
-		log.KV("ingester", id),
+		log.KV("ingester", key.UUID),
+		log.KV("credential", key.Credential),
 		log.KV("reported", len(req.Statuses)),
 		log.KV("failing", bad))
 	return map[string]any{`ok`: true}, nil
+}
+
+// ownStatuses keeps the statuses a session may report: those for runners bound to the
+// credential it connected with, and those for runners this server holds no definition
+// for, which is how an orphan is noticed.  A status for a runner bound to a different
+// credential is dropped, and so is one for a runner bound to none, which no ingester is
+// handed.  The UUID a session reports under is only a statement, and without this any
+// holder of one credential could plant a failure, or a false all clear, against a runner
+// that belongs to another.
+func (a *API) ownStatuses(ctx context.Context, in []dynamic.RunnerStatus) (out []dynamic.RunnerStatus, dropped int, err error) {
+	sess, ok := rpc.SessionFrom(ctx)
+	if !ok || len(in) == 0 {
+		return in, 0, nil
+	}
+	all, err := a.store.Runners()
+	if err != nil {
+		return nil, 0, err
+	}
+	bound := make(map[uuid.UUID]uuid.UUID, len(all))
+	for _, rd := range all {
+		bound[rd.UUID] = rd.CredentialID
+	}
+	out = make([]dynamic.RunnerStatus, 0, len(in))
+	for _, rs := range in {
+		if cred, known := bound[rs.UUID]; known && cred != sess.Credential() {
+			dropped++
+			continue
+		}
+		out = append(out, rs)
+	}
+	return
 }
 
 // Push sends a configuration down to the connected ingesters it is actually meant for,
@@ -468,7 +532,11 @@ const (
 // targeted decides what a configuration means to one connected ingester, using the kinds
 // that ingester registered and the identity its session authenticated with.
 func (a *API) targeted(s *rpc.Session, rd dynamic.RunnerDefinition) pushAction {
-	kinds, err := a.store.IngesterKinds(s.ID())
+	// nothing is pushed to a session whose credential has been withdrawn, it is closed
+	if a.sessionCurrent(s) != nil {
+		return pushSkip
+	}
+	kinds, err := a.store.IngesterKinds(SessionKey(s))
 	if err != nil {
 		a.lgr.Error("failed to read an ingester's kinds", log.KV("id", s.ID()), log.KVErr(err))
 		return pushSkip // we cannot show it is meant for them, so do not send it
@@ -480,7 +548,7 @@ func (a *API) targeted(s *rpc.Session, rd dynamic.RunnerDefinition) pushAction {
 		// harmless and lets the poll decide
 		pools = nil
 	}
-	q := dynamic.RunnerQuery{ID: s.ID(), Class: s.Class(), Pools: pools, SingletonKinds: singletonKinds(kinds)}
+	q := dynamic.RunnerQuery{ID: s.ID(), Class: s.Class(), CredentialID: s.Credential(), Pools: pools, SingletonKinds: singletonKinds(kinds)}
 	for _, k := range kinds {
 		q.Kinds = append(q.Kinds, k.Kind)
 	}
@@ -507,6 +575,11 @@ func (a *API) claim(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
+	// a credential revoked, regenerated or deleted since this session authenticated ends
+	// it here, at its next call, whichever webserver the change was made through
+	if err := a.sessionCurrent(s); err != nil {
+		return err
+	}
 	first, ok := a.track(s)
 	if !ok {
 		return errSuperseded
@@ -523,7 +596,7 @@ func (a *API) claim(ctx context.Context) error {
 
 // hold is claim for a handler about to write to the store on the session's behalf.  It
 // returns holding the read side of the lock that ForgetIngester and track take for
-// writing, and the caller writes and then calls release.
+// writing, and the caller defers release and writes.
 //
 // claim alone only says the session was current when it was checked.  A write that is
 // still running when the session drops, or when a newer session for the same UUID
@@ -540,10 +613,19 @@ func (a *API) hold(ctx context.Context) (release func(), err error) {
 		return func() {}, nil
 	}
 	a.mtx.RLock()
-	if a.ingesters[s.ID()] != s {
+	if a.ingesters[SessionKey(s)] != s {
 		// dropped or replaced between the claim and here
 		a.mtx.RUnlock()
 		return nil, errSuperseded
+	}
+	select {
+	case <-s.Done():
+		// closed, by ForgetCredential for one, but not untracked yet: untracking happens
+		// once the session has wound down, and a write let through in that gap would land
+		// after the records it belongs to were forgotten
+		a.mtx.RUnlock()
+		return nil, errSuperseded
+	default:
 	}
 	return a.mtx.RUnlock, nil
 }
@@ -562,15 +644,16 @@ func singletonKinds(kinds []dynamic.RunnerDefinition) (r []string) {
 	return
 }
 
-// sessionID pulls the calling ingester's UUID out of the handler context.  The identity
-// comes from the authenticated session rather than from the request body, so an ingester
-// cannot register kinds or claim configurations on behalf of another.
-func sessionID(ctx context.Context) (id uuid.UUID, ok bool) {
+// sessionRecord pulls the calling ingester's record out of the handler context.  The
+// identity comes from the authenticated session rather than from the request body, so an
+// ingester cannot register kinds or claim configurations on behalf of another.  A session
+// with no UUID or no credential has no record.
+func sessionRecord(ctx context.Context) (key IngesterKey, ok bool) {
 	var s *rpc.Session
 	if s, ok = rpc.SessionFrom(ctx); !ok {
 		return
 	}
-	id = s.ID()
-	ok = id != uuid.Nil()
+	key = SessionKey(s)
+	ok = key.Check() == nil
 	return
 }

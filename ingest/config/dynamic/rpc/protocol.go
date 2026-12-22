@@ -5,71 +5,76 @@
  * This software may be modified and distributed under the terms of the
  * BSD 2-clause license. See the LICENSE file for details.
  **************************************************************************/
-
 // Package rpc implements the websocket transport that a dynamic ingester uses to talk to
-// a Gravwell webserver.  A client dials the route handler, both ends authenticate against
-// a shared token, and the connection is then used for RPC in either direction.
+// a Gravwell webserver.  A client dials the route handler, both ends prove who they are
+// with certificates, and the connection is then used for RPC in either direction with
+// every frame encrypted.
 //
 // # Authentication
 //
-// The shared token is never transmitted, in any form, in either direction.  It is used
-// only as an HMAC-SHA256 key over nonces that both sides contribute to:
+// Nothing is shared between hosts.  A webserver keeps an ingester certificate authority,
+// see the identity package.  An ingester holds a credential that authority issued, and the
+// webserver holds a certificate from the same authority.  The handshake is four messages:
 //
-//	C -> S  clientHello     version, client nonce, ingester UUID and class
-//	S -> C  serverChallenge server nonce and the server's proof
-//	C -> S  clientResponse  the client's proof
-//	S -> C  authResult      accepted or not, and when accepted a proof of the verdict
+//	C -> S  clientHello     version, client nonce, the client's key shares
+//	S -> C  serverChallenge server nonce, the server's key shares, its certificate, and
+//	                        its signature over everything so far
+//	C -> S  clientResponse  encrypted: the client's certificate, the UUID and class it
+//	                        states, and its signature over everything so far
+//	S -> C  authResult      accepted or not, and when accepted a confirmation only the
+//	                        holder of the session keys could have produced
 //
-// Authentication is mutual.  The server proves knowledge of the token first, so a client
-// that has been pointed at an impostor never hands over a proof of its own, which is the
-// direction that matters here: the client accepts configuration from whatever it connects
-// to.  The two proofs are computed over distinct labels so neither can be reflected back
-// at its sender, and both cover the whole handshake, so a client cannot claim an identity
-// other than the one it authenticated with.  Both nonces are fresh per connection, so a
-// captured proof is worthless on any other connection.
+// The server proves itself first, so a client that has been pointed at an impostor never
+// sends its certificate or anything else about itself.  The client checks the server's
+// certificate against the authority certificates in its own credential file, which is
+// what authenticates the webserver whether or not TLS does.
 //
-// # After the handshake
+// Both signatures cover both nonces and both sides' key shares, which are fresh for every
+// connection, so a signature is worthless on any other connection and neither side's can
+// be passed off as the other's.
 //
-// A proof on its own only shows that somebody holding the token answered this exchange.
-// It does not show that the endpoint the client is talking to is that somebody: the
-// server answers any hello with a valid proof, so an endpoint without the token can pass
-// the client's hello to the real server and hand the answer back, then claim the verdict
-// and start calling methods itself.  Nothing in a challenge/response over a plaintext
-// transport can stop the relay, so the handshake instead derives a key for each direction
-// from the token and both nonces, and everything after the handshake is bound to it:
+// # What a certificate proves
 //
-//   - the verdict carries a proof of its own, so only the token holder can say "accepted"
-//   - every frame carries a per-direction sequence number and an HMAC over that number
-//     and the frame, so a frame cannot be injected, replayed, reordered or moved to the
-//     other direction or to another connection
+// A credential is shared: any number of ingesters hold the same one.  The certificate
+// proves which credential a client holds and nothing more.  The UUID and class are what
+// the client says they are, bound into its signature so that they cannot be changed
+// afterwards, and a server must treat them as a claim made by some holder of that
+// credential.  Access is decided by the credential, see Session.Credential.
 //
-// An endpoint that relays the handshake can therefore read the session, which it could on
-// a ws:// connection anyway, and can cut it off, but it cannot say anything in it.
+// # Keys and frames
+//
+// The key shares are an X25519 exchange and an ML-KEM-768 encapsulation, and the session
+// keys are derived from both.  A connection recorded today stays private unless both are
+// broken, which is the point of pairing a post-quantum exchange with a classical one: the
+// certificates are ML-DSA-65, and signatures that cannot be forged later are little use
+// if the traffic they protected can be decrypted later.
+//
+// From the shared secret come four keys: one per direction for the rest of the handshake
+// and one per direction for the session.  Every frame after the handshake is sealed with
+// AES-256-GCM under its direction's key, with a sequence number that the receiver insists
+// on, so a frame cannot be read, altered, injected, replayed, reordered, or moved to the
+// other direction or to another connection.
+//
+// An endpoint in the path, a proxy that terminates TLS or anything on a plain ws://
+// connection, can cut a session off.  It cannot read it and cannot say anything in it.
 //
 // # What this does not protect against
 //
-// A challenge/response over a shared secret cannot hide a weak secret.  Anyone who can
-// reach the route can collect one (nonce, nonce, proof) triple and grind it offline
-// against a dictionary, and the same is true of a rogue server collecting a client proof.
-// So the token must be high entropy, treated as a credential rather than a password, and
-// the connection should be TLS.  This handshake authenticates the peer, it does not
-// encrypt the session, and everything after it, including the configurations themselves,
-// is plaintext on a ws:// connection.  Use wss:// anywhere the network is not trusted.
-//
-// If tokens chosen by humans ever have to be supported, the fix is a password
-// authenticated key exchange rather than a bigger hash here.
+// Whoever holds a credential file is that credential, for as long as the webserver goes
+// on accepting it.  The file has to be kept the way any private key is, and a credential
+// that may have been copied is regenerated on the webserver, which stops the old file
+// working at once.
 package rpc
 
 import (
-	"crypto/hmac"
+	"crypto/cipher"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
-	"uuid"
+	"unicode/utf8"
 )
 
 const (
@@ -90,37 +95,49 @@ const (
 	// accommodate.
 	nonceLen int = 32
 
-	// the two proof labels keep the directions distinct.  Without them the server's
-	// proof and the client's proof would be the same value and either side could simply
-	// reflect what it was given.  The version is in the label so a proof made for one
-	// version is never accepted by another.
-	serverProofLabel string = `gravwell dynamic rpc server proof v1`
-	clientProofLabel string = `gravwell dynamic rpc client proof v1`
+	// frameSeqLen is the sequence number in front of every frame, sent in the clear and
+	// authenticated with the body.
+	frameSeqLen int = 8
 
-	// resultProofLabel covers the verdict.  Without it an endpoint that relayed the
-	// handshake could assert "accepted" itself.
-	resultProofLabel string = `gravwell dynamic rpc result proof v1`
+	// handshakeMaxPayload caps each handshake message.  The largest carries an ML-DSA-65
+	// certificate and signature, about nine kilobytes before encoding, and the server
+	// reads the hello before anyone has proven anything, so the session's limit, sized
+	// for configurations, would let any peer that can reach the route make it buffer and
+	// decode megabytes per connection.  It is fixed: a session limit configured smaller
+	// than a certificate must not make the handshake impossible.
+	handshakeMaxPayload int = 32 * 1024
 
-	// one key per direction, so a frame captured going one way cannot be played back the
-	// other way
-	clientKeyLabel string = `gravwell dynamic rpc client to server key v1`
-	serverKeyLabel string = `gravwell dynamic rpc server to client key v1`
-
-	// frameHeaderLen is the sequence number and MAC in front of every frame's body.
-	frameHeaderLen int = 8 + sha256.Size
-
-	// handshakeMaxPayload caps each handshake message.  They are a few hundred bytes at
-	// most, and the server reads the hello before anyone has proven anything, so the
-	// session's limit, sized for configurations, would let any peer that can reach the
-	// route make it buffer and decode megabytes per connection.
-	handshakeMaxPayload int = 16 * 1024
+	// maxClassLen bounds the class a client states.  It is a short label.
+	maxClassLen int = 256
 )
+
+// MaxClassLen is the longest class a client may state, in bytes.
+const MaxClassLen = maxClassLen
+
+// ValidClass reports whether a class can be stated in a handshake.
+//
+// It has to be valid UTF-8 as well as short.  The class is signed as the bytes the client
+// holds and then travels as a JSON string, and JSON replaces any byte that is not valid
+// UTF-8.  The server would then check the signature against a class the client never
+// signed, and a client with a perfectly good credential would be told that authentication
+// failed, with nothing pointing at the class.  Refusing it here, as a configuration
+// mistake, is the answer that can be acted on.
+func ValidClass(class string) error {
+	if len(class) > maxClassLen {
+		return fmt.Errorf("class is longer than %d bytes", maxClassLen)
+	} else if !utf8.ValidString(class) {
+		return errors.New("class is not valid UTF-8")
+	}
+	return nil
+}
 
 var (
 	ErrBadVersion      = errors.New("unsupported protocol version")
 	ErrBadNonce        = errors.New("invalid nonce")
+	ErrBadKeyShare     = errors.New("invalid key share")
 	ErrAuthFailed      = errors.New("authentication failed")
-	ErrEmptyToken      = errors.New("empty authentication token")
+	ErrNoCredential    = errors.New("no usable credential")
+	ErrNoIdentity      = errors.New("no usable webserver identity")
 	ErrEmptyMethod     = errors.New("empty method name")
 	ErrUnknownMethod   = errors.New("unknown method")
 	ErrSessionClosed   = errors.New("session is closed")
@@ -128,104 +145,46 @@ var (
 	ErrBadFrame        = errors.New("frame failed authentication")
 )
 
-// clientHello opens the handshake.  The identity it carries is unauthenticated at this
-// point, it is bound into both proofs so that by the end of the handshake it is not.
-type clientHello struct {
-	Version int
-	Nonce   []byte
-	ID      uuid.UUID `json:",omitzero"`
-	Class   string    `json:",omitempty"`
-}
-
-// serverChallenge answers a hello with the server's own nonce and its proof.
-type serverChallenge struct {
-	Version int
-	Nonce   []byte
-	Proof   []byte
-}
-
-// clientResponse closes the loop with the client's proof.
-type clientResponse struct {
-	Proof []byte
-}
-
-// authResult is the server's verdict.  A rejected client is told only that it failed,
-// never which part of the handshake was wrong.
-type authResult struct {
-	OK    bool
-	Error string `json:",omitempty"`
-	// Proof is set on an acceptance only.  A rejection carries none, there is nothing an
-	// impostor gains by forging one.
-	Proof []byte `json:",omitempty"`
-}
-
-// proof computes one side's challenge response.
-//
-// The token is the HMAC key, so it is never on the wire and never recoverable from what
-// is.  Every variable length input is length prefixed, so no two different handshakes can
-// be made to hash the same bytes by shuffling a class name into a nonce.
-func proof(token, label string, clientNonce, serverNonce []byte, id uuid.UUID, class string) []byte {
-	mac := hmac.New(sha256.New, []byte(token))
-	writeChunk(mac, []byte(label))
-	writeChunk(mac, clientNonce)
-	writeChunk(mac, serverNonce)
-	writeChunk(mac, id[:])
-	writeChunk(mac, []byte(class))
-	return mac.Sum(nil)
-}
-
-// sessionKeys are the two keys a session authenticates its frames with.  send is the key
-// for this end's direction and recv the peer's, so the two ends hold the same pair the
-// other way around.
+// sessionKeys are the two ciphers a session seals its frames with.  send is for this
+// end's direction and recv the peer's, so the two ends hold the same pair the other way
+// around.
 type sessionKeys struct {
-	send, recv []byte
+	send, recv cipher.AEAD
 }
 
-// deriveKeys computes both directions' keys for a handshake.  They are computed exactly
-// the way a proof is, under labels of their own, so they inherit the same binding to the
-// token, both nonces and the identity.
-func deriveKeys(token string, clientNonce, serverNonce []byte, id uuid.UUID, class string, client bool) sessionKeys {
-	c2s := proof(token, clientKeyLabel, clientNonce, serverNonce, id, class)
-	s2c := proof(token, serverKeyLabel, clientNonce, serverNonce, id, class)
-	if client {
-		return sessionKeys{send: c2s, recv: s2c}
-	}
-	return sessionKeys{send: s2c, recv: c2s}
+// frameNonce is the AEAD nonce for a sequence number.  A key is used in one direction of
+// one connection and the sequence number never repeats within it, so neither does this.
+func frameNonce(seq uint64) []byte {
+	var n [12]byte
+	binary.BigEndian.PutUint64(n[4:], seq)
+	return n[:]
 }
 
-// sealFrame prefixes a frame body with its sequence number and the MAC over both.
-func sealFrame(key []byte, seq uint64, body []byte) []byte {
-	out := make([]byte, frameHeaderLen, frameHeaderLen+len(body))
-	binary.BigEndian.PutUint64(out[:8], seq)
-	copy(out[8:frameHeaderLen], frameMAC(key, out[:8], body))
-	return append(out, body...)
+// sealFrame encrypts a frame body under its sequence number, which goes in front in the
+// clear and is authenticated with it.
+func sealFrame(key cipher.AEAD, seq uint64, body []byte) []byte {
+	out := make([]byte, frameSeqLen, frameSeqLen+len(body)+key.Overhead())
+	binary.BigEndian.PutUint64(out, seq)
+	return key.Seal(out, frameNonce(seq), body, out[:frameSeqLen])
 }
 
 // openFrame checks a frame against the sequence number it has to carry and returns its
-// body.  Any frame that is short, out of order or carries the wrong MAC is refused the
+// body.  Any frame that is short, out of order or does not authenticate is refused the
 // same way, there is nothing to learn from which check it failed.
-func openFrame(key []byte, seq uint64, frame []byte) (body []byte, err error) {
-	if len(frame) < frameHeaderLen {
+func openFrame(key cipher.AEAD, seq uint64, frame []byte) (body []byte, err error) {
+	if len(frame) < frameSeqLen+key.Overhead() {
 		return nil, ErrBadFrame
 	}
-	body = frame[frameHeaderLen:]
-	if !hmac.Equal(frameMAC(key, frame[:8], body), frame[8:frameHeaderLen]) {
+	if binary.BigEndian.Uint64(frame[:frameSeqLen]) != seq {
 		return nil, ErrBadFrame
 	}
-	if binary.BigEndian.Uint64(frame[:8]) != seq {
+	if body, err = key.Open(nil, frameNonce(seq), frame[frameSeqLen:], frame[:frameSeqLen]); err != nil {
 		return nil, ErrBadFrame
 	}
 	return body, nil
 }
 
-func frameMAC(key, seq, body []byte) []byte {
-	mac := hmac.New(sha256.New, key)
-	mac.Write(seq)
-	mac.Write(body)
-	return mac.Sum(nil)
-}
-
-// writeChunk writes a length prefixed chunk into the MAC.  hash.Hash never returns an
+// writeChunk writes a length prefixed chunk into a hash.  hash.Hash never returns an
 // error from Write, so there is nothing to check.
 func writeChunk(h hash.Hash, b []byte) {
 	var l [8]byte
