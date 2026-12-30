@@ -148,10 +148,12 @@ func TestDynamicIngesterRoutes(t *testing.T) {
 			`PUT /api/ingester-credentials/` + testCred + `/revoke`},
 		{"delete credential", ``, func(c *Client) error { return c.DeleteIngesterCredential(testCred) },
 			`DELETE /api/ingester-credentials/` + testCred},
-		{"list kinds", list, func(c *Client) error { _, err := c.ListIngesterKinds(types.QueryOptions{}); return err },
-			`POST /api/list/ingester-kinds`},
-		{"get kind", `{}`, func(c *Client) error { _, err := c.GetIngesterKind("Okta"); return err },
-			`GET /api/ingester-kinds/Okta`},
+		{"list kinds", list, func(c *Client) error {
+			_, err := c.ListIngesterCredentialKinds(types.QueryOptions{})
+			return err
+		}, `POST /api/list/ingester-credential-kinds`},
+		{"get kind", `{}`, func(c *Client) error { _, err := c.GetIngesterKind(testCred, "Okta"); return err },
+			`GET /api/ingester-credentials/` + testCred + `/kinds/Okta`},
 		{"list runners", list, func(c *Client) error { _, err := c.ListIngesterRunners(types.QueryOptions{}); return err },
 			`POST /api/list/ingester-runners`},
 		{"get runner", `{}`, func(c *Client) error { _, err := c.GetIngesterRunner(testRunner); return err },
@@ -207,13 +209,24 @@ func TestDynamicIngesterIDsAreEscaped(t *testing.T) {
 	}
 
 	r, c = newRecorder(t)
-	r.on(http.MethodGet, "/api/ingester-kinds/a%2Fb%20c%3Fd", `{"Kind":"a/b c?d"}`)
-	k, err := c.GetIngesterKind("a/b c?d")
+	r.on(http.MethodGet, "/api/ingester-credentials/"+testCred+"/kinds/a%2Fb%20c%3Fd",
+		`{"Kind":"a/b c?d","CredentialID":"`+testCred+`"}`)
+	k, err := c.GetIngesterKind(testCred, "a/b c?d")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k.Kind != "a/b c?d" {
-		t.Fatalf("kind %q", k.Kind)
+	if k.Kind != "a/b c?d" || k.CredentialID != testCred {
+		t.Fatalf("kind %q under credential %q", k.Kind, k.CredentialID)
+	}
+
+	// neither segment of the kind route can reach another one
+	r, c = newRecorder(t)
+	r.on(http.MethodGet, "/api/ingester-credentials/..%2F..%2Fingester-runners/kinds/..%2F"+testRunner, `{}`)
+	if _, err = c.GetIngesterKind("../../ingester-runners", "../"+testRunner); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.only().path; strings.Count(got, "/") != 5 {
+		t.Fatalf("an ID left its path segment: %s", got)
 	}
 }
 
@@ -230,7 +243,8 @@ func TestDynamicIngesterEmptyID(t *testing.T) {
 		"regenerate":        func() error { _, err := c.RegenerateIngesterCredential(""); return err },
 		"revoke":            func() error { return c.RevokeIngesterCredential("") },
 		"delete credential": func() error { return c.DeleteIngesterCredential("") },
-		"get kind":          func() error { _, err := c.GetIngesterKind(""); return err },
+		"get kind":          func() error { _, err := c.GetIngesterKind(testCred, ""); return err },
+		"get kind, no cred": func() error { _, err := c.GetIngesterKind("", "Okta"); return err },
 		"get runner":        func() error { _, err := c.GetIngesterRunner(""); return err },
 		"update runner":     func() error { _, err := c.UpdateIngesterRunner("", types.IngesterRunnerPatch{}); return err },
 		"delete runner":     func() error { return c.DeleteIngesterRunner("") },

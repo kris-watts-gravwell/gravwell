@@ -119,9 +119,14 @@ type runnerView struct {
 	Unmanaged bool
 }
 
-// kindView is a registered kind as the menu draws it.
+// kindView is a registered kind as the menu draws it.  A kind is registered under a
+// credential, so one kind that two credentials have registered is two of these, each
+// drawn from its own credential's registration and each opening a form for that
+// credential.
 type kindView struct {
 	Kind        string
+	Credential  string // the ID of the credential this registration was made under
+	Owner       string // that credential's name
 	Vars        int
 	Singleton   bool
 	Version     string // empty when the plugin does not declare one
@@ -199,6 +204,10 @@ type statusView struct {
 // handed.  That includes the credential: known is ingester records, each filed under the
 // credential it registered with, and a record is tasked with a runner only if that is the
 // credential the runner is bound to.
+//
+// The caller marks rd as a singleton or not from the catalog first, see markedRunners: a
+// stored runner does not carry the flag, and an unpinned singleton asked about without it
+// would be shown as tasked to every ingester that can run it.
 func (u *UI) taskedTo(rd dynamic.RunnerDefinition, known []server.Ingester) (r []server.Ingester) {
 	for _, ing := range known {
 		q := dynamic.RunnerQuery{ID: ing.UUID, Class: ing.Class, Kinds: ing.Kinds, CredentialID: ing.Credential}
@@ -207,6 +216,41 @@ func (u *UI) taskedTo(rd dynamic.RunnerDefinition, known []server.Ingester) (r [
 		}
 	}
 	return
+}
+
+// markedRunners is every configured runner, each marked a singleton or not by what its
+// own credential's registration of its kind says now, see server.Singleton.
+func (u *UI) markedRunners() ([]dynamic.RunnerDefinition, error) {
+	runners, err := u.store.Runners()
+	if err != nil {
+		return nil, err
+	}
+	if err = server.MarkSingletons(u.store, runners); err != nil {
+		return nil, err
+	}
+	return runners, nil
+}
+
+// iconKey names whose icon a row draws: a kind's, as registered under one credential.
+type iconKey struct {
+	kind       string
+	credential uuid.UUID
+}
+
+// kindIcons is every catalog entry's icon, sanitized once each rather than once for each
+// runner using it.
+func (u *UI) kindIcons() (map[iconKey]template.HTML, error) {
+	kinds, err := u.store.Kinds()
+	if err != nil {
+		return nil, err
+	}
+	icons := map[iconKey]template.HTML{}
+	for _, rd := range kinds {
+		if ic, ok := iconFor(rd.Metadata); ok {
+			icons[iconKey{kind: rd.Kind, credential: rd.CredentialID}] = ic
+		}
+	}
+	return icons, nil
 }
 
 // statusStates are the three things the interface can say about a runner, and the order
@@ -320,9 +364,16 @@ type formView struct {
 	// OtherClasses holds classes typed in by hand that are not in the known list.
 	OtherClasses string
 
-	// Credentials are the credentials a runner can be bound to, with the one this runner
-	// is bound to selected.
+	// Credential is the credential a new runner is being made for.  It is chosen before
+	// the form is drawn, with the kind, because it decides what the form is: the fields
+	// are that credential's registration of the kind.
+	Credential credentialChoice
+	// Credentials are the credentials an existing runner can be bound to, with the one it
+	// is bound to selected: that one, and every other that has registered the kind.
 	Credentials []credentialChoice
+	// Unregistered says no ingester on the runner's credential currently registers the
+	// kind, so the fields are the ones the runner was saved with.
+	Unregistered bool
 }
 
 // credentialChoice is one entry in the runner form's credential picker.
@@ -333,13 +384,24 @@ type credentialChoice struct {
 	Selected bool
 }
 
-// credentialChoices lists every credential for the picker.  A runner bound to one that
-// has since been deleted keeps showing it, marked, rather than silently changing which
-// credential the form would save.
-func (u *UI) credentialChoices(selected uuid.UUID) (r []credentialChoice) {
+// credentialChoices lists the credentials an existing runner of a kind can be bound to:
+// the one it is bound to, and every other that has registered the kind.  One that has not
+// is left out, because a runner cannot be moved there: its fields would have to be checked
+// against a registration that does not exist, and another credential's is never borrowed.
+//
+// A runner bound to a credential that has since been deleted keeps showing it, marked,
+// rather than silently changing which credential the form would save.
+func (u *UI) credentialChoices(kind string, selected uuid.UUID) (r []credentialChoice, err error) {
 	var found bool
 	for _, rec := range u.creds.List() {
 		sel := rec.ID == selected
+		if !sel {
+			if _, kerr := u.store.Kind(kind, rec.ID); errors.Is(kerr, server.ErrNotFound) {
+				continue
+			} else if kerr != nil {
+				return nil, kerr
+			}
+		}
 		found = found || sel
 		r = append(r, credentialChoice{ID: rec.ID.String(), Name: rec.Name, Revoked: rec.Revoked(), Selected: sel})
 	}
@@ -347,6 +409,15 @@ func (u *UI) credentialChoices(selected uuid.UUID) (r []credentialChoice) {
 		r = append(r, credentialChoice{ID: selected.String(), Name: `deleted credential ` + selected.String(), Revoked: true, Selected: true})
 	}
 	return
+}
+
+// credentialChoice describes one credential for a form that is bound to it.
+func (u *UI) credentialChoice(id uuid.UUID) (credentialChoice, error) {
+	rec, err := u.creds.Get(id)
+	if err != nil {
+		return credentialChoice{}, err
+	}
+	return credentialChoice{ID: rec.ID.String(), Name: rec.Name, Revoked: rec.Revoked(), Selected: true}, nil
 }
 
 type targetView struct {
@@ -391,10 +462,13 @@ func (u *UI) kinds(w http.ResponseWriter, r *http.Request) {
 		u.fail(w, err)
 		return
 	}
+	names := u.credentialNames()
 	out := make([]kindView, 0, len(kinds))
 	for _, rd := range kinds {
 		kv := kindView{
 			Kind:        rd.Kind,
+			Credential:  rd.CredentialID.String(),
+			Owner:       names[rd.CredentialID],
 			Vars:        len(rd.Variables),
 			Singleton:   rd.Singleton,
 			Version:     versionOf(rd.Metadata),
@@ -410,7 +484,7 @@ func (u *UI) kinds(w http.ResponseWriter, r *http.Request) {
 }
 
 func (u *UI) runners(w http.ResponseWriter, r *http.Request) {
-	runners, err := u.store.Runners()
+	runners, err := u.markedRunners()
 	if err != nil {
 		u.fail(w, err)
 		return
@@ -434,18 +508,13 @@ func (u *UI) runners(w http.ResponseWriter, r *http.Request) {
 	}
 	live := u.connectedSet()
 	// a configured runner carries no metadata of its own, it was built from a form.  The
-	// icon belongs to its kind, so it is looked up rather than stored twice.
-	meta, err := u.store.KindMetadata()
+	// icon belongs to its kind as its own credential registered it, so it is looked up
+	// there rather than stored twice, and never taken from another credential's
+	// registration of the same kind.
+	icons, err := u.kindIcons()
 	if err != nil {
 		u.fail(w, err)
 		return
-	}
-	// sanitize each kind's icon once rather than once per runner using it
-	icons := map[string]template.HTML{}
-	for kind, md := range meta {
-		if ic, ok := iconFor(md); ok {
-			icons[kind] = ic
-		}
 	}
 	out := make([]runnerView, 0, len(runners))
 	for _, rd := range runners {
@@ -458,7 +527,8 @@ func (u *UI) runners(w http.ResponseWriter, r *http.Request) {
 			State:  state,
 			Detail: detail,
 		}
-		rv.Icon, rv.HasIcon = icons[rd.Kind], icons[rd.Kind] != ``
+		ic := icons[iconKey{kind: rd.Kind, credential: rd.CredentialID}]
+		rv.Icon, rv.HasIcon = ic, ic != ``
 		out = append(out, rv)
 		delete(byRunner, rd.UUID) // accounted for, so it is not reported again below
 	}
@@ -484,8 +554,9 @@ func (u *UI) runners(w http.ResponseWriter, r *http.Request) {
 // Kind and Name come off the report itself.  They are the ingester's reading of a file
 // name, so they are labels rather than identity, which is the other reason these rows open
 // the reports instead of the form: there is nothing here that could be edited and saved.
+// The icon is the kind's as registered under the credential the report came in on.
 func unmanagedRunners(byRunner map[uuid.UUID][]server.StatusRow,
-	icons map[string]template.HTML) (out []runnerView) {
+	icons map[iconKey]template.HTML) (out []runnerView) {
 	for id, rows := range byRunner {
 		if len(rows) == 0 {
 			continue
@@ -504,7 +575,12 @@ func unmanagedRunners(byRunner map[uuid.UUID][]server.StatusRow,
 		if rv.Name == `` {
 			rv.Name = id.String() // something has to be clickable
 		}
-		rv.Icon, rv.HasIcon = icons[rv.Kind], icons[rv.Kind] != ``
+		for _, row := range rows {
+			if ic := icons[iconKey{kind: rv.Kind, credential: row.Credential}]; ic != `` {
+				rv.Icon, rv.HasIcon = ic, true
+				break
+			}
+		}
 		out = append(out, rv)
 	}
 	// the map has no order, and this list is polled every few seconds
@@ -538,7 +614,7 @@ type unmanagedView struct {
 	UUID  string
 	Kind  string
 	Name  string
-	Known bool // whether the kind is one some ingester has registered
+	Known bool // whether the kind is registered under a credential that reported on it
 }
 
 // unmanagedRunner draws the reports for a UUID that has no stored definition.
@@ -579,8 +655,11 @@ func (u *UI) unmanagedRunner(w http.ResponseWriter, r *http.Request) {
 		Name: firstNonEmpty(rows, func(r server.StatusRow) string { return r.Name }),
 	}
 	if uv.Kind != `` {
-		if _, kerr := u.store.Kind(uv.Kind); kerr == nil {
-			uv.Known = true
+		for _, row := range rows {
+			if _, kerr := u.store.Kind(uv.Kind, row.Credential); kerr == nil {
+				uv.Known = true
+				break
+			}
 		}
 	}
 	u.render(w, `unmanaged`, uv)
@@ -670,6 +749,10 @@ func (u *UI) runnerStatus(w http.ResponseWriter, r *http.Request) {
 	// assignment and the registrations are both on disk, so the set can be worked out with
 	// nothing connected at all.
 	if rd, rerr := u.store.Runner(id); rerr == nil {
+		if rd.Singleton, err = server.Singleton(u.store, rd); err != nil {
+			u.fail(w, err)
+			return
+		}
 		for _, ing := range u.taskedTo(rd, known) {
 			if reported[ing.Key()] {
 				continue
@@ -705,7 +788,7 @@ func (u *UI) ingesters(w http.ResponseWriter, r *http.Request) {
 	// stored registrations, so it is just as true of an ingester that is switched off:
 	// "this box is meant to be running four things" is the question an operator opens
 	// this list to ask, and it does not stop mattering when the box goes away.
-	runners, err := u.store.Runners()
+	runners, err := u.markedRunners()
 	if err != nil {
 		u.fail(w, err)
 		return
@@ -753,13 +836,18 @@ func (u *UI) listRow(w http.ResponseWriter, r *http.Request) {
 	u.render(w, `listrow`, r.URL.Query().Get(`name`))
 }
 
-// assignmentView builds the two pickers for a kind, marking whatever cur is already
-// pinned to.
-func (u *UI) assignmentView(kind string, cur *dynamic.RunnerDefinition) (targets []targetView, classes []classView, other string, err error) {
+// assignmentView builds the two pickers for a kind under a credential, marking whatever
+// cur is already pinned to.
+//
+// The ingesters offered are the ones that registered the kind with that credential.  One
+// that registered it with another is never handed this runner, whatever it is pinned to,
+// so offering it would be offering a pin that delivers nothing.
+func (u *UI) assignmentView(kind string, credential uuid.UUID, cur *dynamic.RunnerDefinition) (targets []targetView, classes []classView, other string, err error) {
 	var known []server.Ingester
 	if known, err = u.store.KindIngesters(kind); err != nil {
 		return
 	}
+	known = slices.DeleteFunc(known, func(ing server.Ingester) bool { return ing.Credential != credential })
 	selectedIDs := map[uuid.UUID]bool{}
 	selectedClasses := map[string]bool{}
 	if cur != nil && cur.Assigned != nil {
@@ -771,8 +859,7 @@ func (u *UI) assignmentView(kind string, cur *dynamic.RunnerDefinition) (targets
 		}
 	}
 
-	// a pin names a UUID, not a record, so a UUID registered under two credentials is one
-	// target.  known is newest first, so the class and kinds shown are its latest.
+	// one credential has one record for a UUID, so each is one target
 	seen := map[uuid.UUID]bool{}
 	for _, ing := range known {
 		if seen[ing.UUID] {
@@ -787,9 +874,9 @@ func (u *UI) assignmentView(kind string, cur *dynamic.RunnerDefinition) (targets
 			Known:    true,
 		})
 	}
-	// a runner may name an ingester that has not registered this kind, usually because it
-	// has not connected since the server was started.  Show it rather than silently
-	// dropping it on the next save.
+	// a runner may name an ingester that has not registered this kind with this
+	// credential, usually because it has not connected since the server was started.
+	// Show it rather than silently dropping it on the next save.
 	for id := range selectedIDs {
 		if !seen[id] {
 			targets = append(targets, targetView{UUID: id.String(), Selected: true})
@@ -817,15 +904,39 @@ func (u *UI) assignmentView(kind string, cur *dynamic.RunnerDefinition) (targets
 	return
 }
 
-// newRunner draws an empty form for a registered kind.
+// notRegistered words the refusal to put a runner on a credential that has not registered
+// its kind, naming the credential the way the operator knows it.
+func notRegistered(kind, credential string) error {
+	return fmt.Errorf("%w %q with ingester credential %s", server.ErrKindNotRegistered, kind, credential)
+}
+
+// newRunner draws an empty form for a kind as one credential registered it.
+//
+// Both are in the request because the credential decides what the form is.  A runner is
+// described by its own credential's registration of its kind and no other, so there is no
+// form to draw until the credential is known, and none at all for a credential that has
+// not registered the kind.
 func (u *UI) newRunner(w http.ResponseWriter, r *http.Request) {
 	kind := r.URL.Query().Get(`kind`)
-	proto, err := u.store.Kind(kind)
+	credID, err := uuid.Parse(r.URL.Query().Get(`credential`))
 	if err != nil {
+		u.fail(w, fmt.Errorf("pick a kind under the credential the runner is for"))
+		return
+	}
+	cred, err := u.credentialChoice(credID)
+	if err != nil {
+		u.fail(w, fmt.Errorf("the credential this runner names does not exist"))
+		return
+	}
+	proto, _, err := server.RunnerSchema(u.store, kind, credID, nil)
+	if errors.Is(err, server.ErrKindNotRegistered) {
+		u.fail(w, notRegistered(kind, cred.Name))
+		return
+	} else if err != nil {
 		u.fail(w, err)
 		return
 	}
-	targets, classes, other, err := u.assignmentView(proto.Kind, nil)
+	targets, classes, other, err := u.assignmentView(proto.Kind, credID, nil)
 	if err != nil {
 		u.fail(w, err)
 		return
@@ -837,7 +948,7 @@ func (u *UI) newRunner(w http.ResponseWriter, r *http.Request) {
 		Targets:      targets,
 		Classes:      classes,
 		OtherClasses: other,
-		Credentials:  u.credentialChoices(uuid.Nil()),
+		Credential:   cred,
 	}
 	u.describe(&fv, proto)
 	u.render(w, `form`, fv)
@@ -855,19 +966,28 @@ func (u *UI) editRunner(w http.ResponseWriter, r *http.Request) {
 		u.fail(w, err)
 		return
 	}
-	u.renderEdit(w, cur)
+	u.renderEdit(w, cur, nil)
 }
 
-// renderEdit draws the form for a runner that already exists.
-func (u *UI) renderEdit(w http.ResponseWriter, cur dynamic.RunnerDefinition) {
-	proto, err := u.store.Kind(cur.Kind)
+// renderEdit draws the form for a runner that already exists, under whatever the last
+// action had to say.
+//
+// The fields are its credential's registration of its kind.  When that credential has
+// none, because the ingesters that could run it are not connected or no longer carry the
+// kind, the runner is described from itself so the operator can still see and edit what
+// is stored, see server.RunnerSchema.
+func (u *UI) renderEdit(w http.ResponseWriter, cur dynamic.RunnerDefinition, n *note) {
+	proto, registered, err := server.RunnerSchema(u.store, cur.Kind, cur.CredentialID, &cur)
 	if err != nil {
-		// the runner outlived its registration, which happens when an ingester that
-		// could run it is not connected.  Fall back to describing it from itself so the
-		// operator can still see and edit what is stored.
-		proto = cur
+		u.fail(w, err)
+		return
 	}
-	targets, classes, other, err := u.assignmentView(cur.Kind, &cur)
+	targets, classes, other, err := u.assignmentView(cur.Kind, cur.CredentialID, &cur)
+	if err != nil {
+		u.fail(w, err)
+		return
+	}
+	choices, err := u.credentialChoices(cur.Kind, cur.CredentialID)
 	if err != nil {
 		u.fail(w, err)
 		return
@@ -881,7 +1001,9 @@ func (u *UI) renderEdit(w http.ResponseWriter, cur dynamic.RunnerDefinition) {
 		Targets:      targets,
 		Classes:      classes,
 		OtherClasses: other,
-		Credentials:  u.credentialChoices(cur.CredentialID),
+		Credentials:  choices,
+		Unregistered: !registered,
+		Note:         n,
 	}
 	u.describe(&fv, proto)
 	u.render(w, `form`, fv)
@@ -899,14 +1021,23 @@ func (u *UI) save(w http.ResponseWriter, r *http.Request) {
 		u.fail(w, fmt.Errorf("a runner needs a name"))
 		return
 	}
-	proto, err := u.store.Kind(kind)
-	if err != nil {
-		u.fail(w, err)
-		return
-	}
 	id, err := uuid.Parse(r.Form.Get(`uuid`))
 	if err != nil {
 		u.fail(w, fmt.Errorf("invalid runner id %w", err))
+		return
+	}
+	// every runner is bound to one credential, and only ingesters that connected with it
+	// are handed the runner.  One bound to nothing would be saved and reach nobody, so it
+	// is refused here where the operator can see why.  It is read before anything else
+	// because it decides what the runner is checked against.
+	credID, err := uuid.Parse(r.Form.Get(`credential`))
+	if err != nil {
+		u.fail(w, fmt.Errorf("pick the credential this runner is bound to"))
+		return
+	}
+	cred, err := u.creds.Get(credID)
+	if err != nil {
+		u.fail(w, fmt.Errorf("the credential this runner names does not exist"))
 		return
 	}
 	// the runner as it stands, if any.  A secret that the form left blank keeps whatever
@@ -914,10 +1045,28 @@ func (u *UI) save(w http.ResponseWriter, r *http.Request) {
 	var cur *dynamic.RunnerDefinition
 	if existing, lerr := u.store.Runner(id); lerr == nil {
 		cur = &existing
+	} else if !errors.Is(lerr, server.ErrNotFound) {
+		u.fail(w, lerr)
+		return
 	}
-
-	// the prototype is the schema, never the form, so a submitted field that the
-	// ingester never advertised cannot become part of the config
+	if cur != nil && cur.Kind != kind {
+		u.fail(w, fmt.Errorf("this runner is a %s, a runner's kind cannot be changed", cur.Kind))
+		return
+	}
+	// The schema is the kind as this runner's own credential registered it, never the
+	// form and never another credential's registration, so a submitted field that the
+	// credential's ingesters never advertised cannot become part of the config.  A new
+	// runner, or one being moved to another credential, is refused when that credential
+	// has not registered the kind.  One staying where it is falls back to what it was
+	// saved with, see server.RunnerSchema.
+	proto, registered, err := server.RunnerSchema(u.store, kind, credID, cur)
+	if errors.Is(err, server.ErrKindNotRegistered) {
+		u.fail(w, notRegistered(kind, cred.Name))
+		return
+	} else if err != nil {
+		u.fail(w, err)
+		return
+	}
 	vars, err := parseForm(proto, r.Form, cur)
 	if err != nil {
 		u.fail(w, err)
@@ -931,27 +1080,16 @@ func (u *UI) save(w http.ResponseWriter, r *http.Request) {
 	// a singleton configuration is delivered to exactly one ingester.  The matcher on
 	// the poll already refuses to deliver one that is not pinned, so an unpinned save
 	// would be accepted and then silently reach nobody; refuse it here where the
-	// operator can see why.  See dynamic.RunnerQuery.Matches.
-	if proto.Singleton && (assigned == nil || len(assigned.UUIDs) != 1) {
+	// operator can see why.  See dynamic.RunnerQuery.Matches.  Whether it is one is the
+	// registration's word and is not saved with the runner, see server.Singleton.
+	if registered && proto.Singleton && (assigned == nil || len(assigned.UUIDs) != 1) {
 		u.fail(w, fmt.Errorf("%s is a singleton: each configuration must be assigned to exactly one ingester", proto.Kind))
-		return
-	}
-	// every runner is bound to one credential, and only ingesters that connected with it
-	// are handed the runner.  One bound to nothing would be saved and reach nobody, so it
-	// is refused here where the operator can see why.
-	credID, err := uuid.Parse(r.Form.Get(`credential`))
-	if err != nil {
-		u.fail(w, fmt.Errorf("pick the credential this runner is bound to"))
-		return
-	} else if _, err = u.creds.Get(credID); err != nil {
-		u.fail(w, fmt.Errorf("the credential this runner names does not exist"))
 		return
 	}
 	rd := dynamic.RunnerDefinition{
 		Kind:         proto.Kind,
 		Name:         name,
 		UUID:         id,
-		Singleton:    proto.Singleton,
 		Variables:    vars,
 		Assigned:     assigned,
 		CredentialID: credID,
@@ -979,32 +1117,14 @@ func (u *UI) save(w http.ResponseWriter, r *http.Request) {
 	default:
 		n.Text = `Saved. No ingester is connected, so nothing was pushed.`
 	}
-
-	targets, classes, other, err := u.assignmentView(rd.Kind, &rd)
-	if err != nil {
-		u.fail(w, err)
-		return
-	}
 	w.Header().Set(`X-Refresh`, refreshLists)
-	fv := formView{
-		Kind:         rd.Kind,
-		Name:         rd.Name,
-		UUID:         rd.UUID.String(),
-		Existing:     true,
-		Fields:       fieldsFor(proto, &rd),
-		Targets:      targets,
-		Classes:      classes,
-		OtherClasses: other,
-		Credentials:  u.credentialChoices(rd.CredentialID),
-		Note:         n,
-	}
-	u.describe(&fv, proto)
-	u.render(w, `form`, fv)
+	u.renderEdit(w, rd, n)
 }
 
 // describe fills in the part of a form that comes from the kind rather than from the
-// runner: its icon, its version and where to read about it.  The prototype is the only
-// thing carrying that, a configured runner was built from a form and has none of it.
+// runner: its icon, its version and where to read about it.  The registration under the
+// runner's credential is the only thing carrying that, a configured runner was built from
+// a form and has none of it.
 func (u *UI) describe(fv *formView, proto dynamic.RunnerDefinition) {
 	fv.Icon, fv.HasIcon = iconFor(proto.Metadata)
 	fv.Version = versionOf(proto.Metadata)

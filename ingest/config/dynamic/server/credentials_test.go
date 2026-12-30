@@ -47,6 +47,9 @@ type memStore struct {
 	kinds     map[IngesterKey][]dynamic.RunnerDefinition
 	classes   map[IngesterKey]string
 	seen      map[IngesterKey]time.Time
+	order     map[IngesterKey]int // which registration came last, without leaning on the clock
+	writes    int
+	kindErr   error // when set, every Kind lookup fails with it
 	statuses  map[IngesterKey][]dynamic.RunnerStatus
 	runners   map[uuid.UUID]dynamic.RunnerDefinition
 	forgotten []uuid.UUID // every UUID ForgetIngester was asked about, in order
@@ -60,6 +63,7 @@ func newMemStore() *memStore {
 		kinds:    map[IngesterKey][]dynamic.RunnerDefinition{},
 		classes:  map[IngesterKey]string{},
 		seen:     map[IngesterKey]time.Time{},
+		order:    map[IngesterKey]int{},
 		statuses: map[IngesterKey][]dynamic.RunnerStatus{},
 		runners:  map[uuid.UUID]dynamic.RunnerDefinition{},
 	}
@@ -80,6 +84,8 @@ func (m *memStore) ReplaceKinds(key IngesterKey, class string, kinds []dynamic.R
 	m.mtx.Lock()
 	defer m.mtx.Unlock()
 	m.kinds[key], m.classes[key], m.seen[key] = set, class, time.Now()
+	m.writes++
+	m.order[key] = m.writes
 	return nil
 }
 
@@ -109,40 +115,62 @@ func (m *memStore) Runners() (r []dynamic.RunnerDefinition, err error) {
 	return
 }
 
-func (m *memStore) Kinds() (r []dynamic.RunnerDefinition, err error) {
-	m.mtx.Lock()
-	defer m.mtx.Unlock()
-	seen := map[string]bool{}
-	for _, set := range m.kinds {
+// catalogLocked is one definition for each kind under each credential, the most recently
+// registered of them, by kind and then credential.
+func (m *memStore) catalogLocked() (r []dynamic.RunnerDefinition) {
+	type slot struct {
+		kind       string
+		credential uuid.UUID
+	}
+	best := map[slot]dynamic.RunnerDefinition{}
+	at := map[slot]int{}
+	for key, set := range m.kinds {
 		for _, k := range set {
-			if !seen[k.Kind] {
-				seen[k.Kind] = true
-				r = append(r, k)
+			sl := slot{kind: k.Kind, credential: key.Credential}
+			if _, ok := best[sl]; ok && m.order[key] < at[sl] {
+				continue
 			}
+			k.CredentialID = key.Credential
+			best[sl], at[sl] = k, m.order[key]
 		}
 	}
+	for _, k := range best {
+		r = append(r, k)
+	}
+	sort.Slice(r, func(i, j int) bool {
+		if r[i].Kind != r[j].Kind {
+			return r[i].Kind < r[j].Kind
+		}
+		return r[i].CredentialID.String() < r[j].CredentialID.String()
+	})
 	return
 }
 
-func (m *memStore) Kind(kind string) (dynamic.RunnerDefinition, error) {
-	all, _ := m.Kinds()
-	for _, k := range all {
-		if k.Kind == kind {
+func (m *memStore) Kinds() (r []dynamic.RunnerDefinition, err error) {
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	return m.catalogLocked(), nil
+}
+
+func (m *memStore) Kind(kind string, credential uuid.UUID) (dynamic.RunnerDefinition, error) {
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	if m.kindErr != nil {
+		return dynamic.RunnerDefinition{}, m.kindErr
+	}
+	for _, k := range m.catalogLocked() {
+		if k.Kind == kind && k.CredentialID == credential && credential != uuid.Nil() {
 			return k, nil
 		}
 	}
-	return dynamic.RunnerDefinition{}, fmt.Errorf("kind %q %w", kind, ErrNotFound)
+	return dynamic.RunnerDefinition{}, fmt.Errorf("kind %q under credential %v %w", kind, credential, ErrNotFound)
 }
 
-func (m *memStore) KindMetadata() (map[string]*dynamic.RunnerMetadata, error) {
-	all, _ := m.Kinds()
-	r := map[string]*dynamic.RunnerMetadata{}
-	for _, k := range all {
-		if k.Metadata != nil {
-			r[k.Kind] = k.Metadata
-		}
-	}
-	return r, nil
+// failKinds makes every Kind lookup fail, the way a registry that is down does.
+func (m *memStore) failKinds(err error) {
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	m.kindErr = err
 }
 
 func (m *memStore) Ingesters() (r []Ingester, err error) {
@@ -191,6 +219,7 @@ func (m *memStore) dropLocked(pick func(IngesterKey) bool) (any bool) {
 			delete(m.kinds, key)
 			delete(m.classes, key)
 			delete(m.seen, key)
+			delete(m.order, key)
 		}
 	}
 	for key := range m.statuses {
@@ -236,7 +265,7 @@ func (m *memStore) PutRunner(rd dynamic.RunnerDefinition) error {
 	if rd.Kind == `` || rd.Name == `` || rd.UUID == uuid.Nil() {
 		return errors.New("a runner needs a kind, a name and a UUID")
 	}
-	rd.Metadata = nil
+	rd.Metadata, rd.Singleton = nil, false
 	m.mtx.Lock()
 	defer m.mtx.Unlock()
 	m.runners[rd.UUID] = rd

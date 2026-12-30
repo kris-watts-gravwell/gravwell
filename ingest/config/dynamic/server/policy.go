@@ -160,3 +160,116 @@ func HoldSecrets(proto dynamic.RunnerDefinition, stored *dynamic.RunnerDefinitio
 	proto.Variables = vars
 	return proto
 }
+
+// KindReader is the one catalog read the rules below need: a kind's registration under one
+// credential.  Every ProtocolStore is one.
+type KindReader interface {
+	Kind(kind string, credential uuid.UUID) (dynamic.RunnerDefinition, error)
+}
+
+// Singleton reports whether a runner is a singleton, which is whatever the registration
+// of its kind under its own credential says right now.
+//
+// It is read rather than remembered.  The flag used to be written onto a runner when it
+// was saved and was kept from then on, so a runner saved while some registration called
+// its kind a singleton stayed one after that registration was gone, and one saved while
+// the catalog was shared between credentials could have been marked by a credential it
+// was never bound to.  Asked this way there is nothing to go stale, and nothing another
+// credential's holders can say changes the answer.
+//
+// A runner bound to no credential, or to one that has no registration of its kind, is not
+// a singleton.  Neither is delivered to anybody while that lasts, so nothing runs twice
+// for want of the flag.
+func Singleton(s KindReader, rd dynamic.RunnerDefinition) (bool, error) {
+	if rd.CredentialID == uuid.Nil() {
+		return false, nil
+	}
+	proto, err := s.Kind(rd.Kind, rd.CredentialID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("failed to read the registration of %s %w", rd.Kind, err)
+	}
+	return proto.Singleton, nil
+}
+
+// MarkSingletons sets Singleton on every runner in the set to what Singleton says of it,
+// replacing whatever each one carried.  The catalog is read once for each kind and
+// credential rather than once for each runner.  On an error the set is left partly
+// marked and must not be used.
+func MarkSingletons(s KindReader, set []dynamic.RunnerDefinition) error {
+	type pair struct {
+		kind       string
+		credential uuid.UUID
+	}
+	known := map[pair]bool{}
+	for i := range set {
+		p := pair{kind: set[i].Kind, credential: set[i].CredentialID}
+		single, ok := known[p]
+		if !ok {
+			var err error
+			if single, err = Singleton(s, set[i]); err != nil {
+				return err
+			}
+			known[p] = single
+		}
+		set[i].Singleton = single
+	}
+	return nil
+}
+
+// ErrKindNotRegistered refuses putting a runner on a credential that has no registration
+// of the runner's kind.  It is the caller's mistake rather than a missing thing: an
+// interface answers it the way it answers any other bad request.
+var ErrKindNotRegistered = errors.New("no ingester has registered the kind")
+
+// RunnerSchema is the definition a runner is drawn and checked against when it is created
+// or changed: its kind's registration under the credential it is to be bound to.
+//
+// kind and credential are what the runner will be saved with, and stored is the runner as
+// it stands, nil for one being created.  There are three answers:
+//
+//   - The credential has registered the kind.  That registration is the schema, with
+//     HoldSecrets applied for the stored runner, and registered is true.
+//   - It has not, and the runner already exists under that same credential, or exists
+//     bound to none and is staying that way.  The schema is the runner's own saved
+//     variables, as a description with the values taken out, and registered is false.
+//     A runner must stay editable while its ingesters are offline, upgraded or forgotten,
+//     and what it was saved with came from its own credential in the first place.
+//   - Anything else is refused with ErrKindNotRegistered: a new runner, or one being
+//     moved to a credential that has not registered the kind.  Another credential's
+//     registration is never borrowed to describe it.
+//
+// A schema that is not a registration says nothing about singletons, see Singleton.
+func RunnerSchema(s KindReader, kind string, credential uuid.UUID,
+	stored *dynamic.RunnerDefinition) (schema dynamic.RunnerDefinition, registered bool, err error) {
+	if credential != uuid.Nil() {
+		if schema, err = s.Kind(kind, credential); err == nil {
+			return HoldSecrets(schema, stored), true, nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return dynamic.RunnerDefinition{}, false, fmt.Errorf("failed to read the registration of %s %w", kind, err)
+		}
+	}
+	if stored != nil && stored.Kind == kind && stored.CredentialID == credential {
+		return savedSchema(*stored), false, nil
+	}
+	if credential == uuid.Nil() {
+		return dynamic.RunnerDefinition{}, false, fmt.Errorf("%w %q: the runner names no ingester credential", ErrKindNotRegistered, kind)
+	}
+	return dynamic.RunnerDefinition{}, false, fmt.Errorf("%w %q with ingester credential %v", ErrKindNotRegistered, kind, credential)
+}
+
+// savedSchema describes a runner's kind from the runner itself: its variables as they were
+// declared when it was saved, without the values or the secret bindings, which belong to
+// the runner and are read from it.
+func savedSchema(rd dynamic.RunnerDefinition) dynamic.RunnerDefinition {
+	schema := dynamic.RunnerDefinition{Kind: rd.Kind, CredentialID: rd.CredentialID}
+	if len(rd.Variables) > 0 {
+		schema.Variables = make([]dynamic.Variable, len(rd.Variables))
+		for i, v := range rd.Variables {
+			v.Value, v.Metadata = nil, nil
+			schema.Variables[i] = v
+		}
+	}
+	return schema
+}

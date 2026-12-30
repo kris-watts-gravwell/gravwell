@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "kind": "N8n",
+  "id": "n8n.ingesters.gravwell.io",
+  "version": "1.0.0",
+  "description": "Polls the n8n public API for the audit report, credentials, executions, projects, tags, users, variables and workflows.",
+  "singleton": true,
+  "sha256": "91d05f826a801a10ff83b66f97ded20e54eadee1ec83d2b4073fcb14e5a17f4c",
+  "streams": ["audit", "credentials", "executions", "projects", "tags", "users", "variables", "workflows"],
+  "streamsFrom": "Dataset",
+  "defaultTagPrefix": "n8n",
+  "defaultUUID": "b1f6496d-1ab8-498c-b6aa-ccb7162c4c77",
+  "defaultIntervalSeconds": 300,
+  "config": [
+    {"name": "Base-URL", "type": "string", "required": true, "description": "The URL of the n8n public API, ending in /api/v1, such as https://n8n.example.com/api/v1."},
+    {"name": "Api-Key", "type": "secret", "required": true, "description": "An n8n API key, sent in the X-N8N-API-KEY header."},
+    {"name": "Dataset", "type": "[]string", "required": true, "enum": ["audit", "credentials", "executions", "projects", "tags", "users", "variables", "workflows"], "description": "Which datasets to collect. There is no default."},
+    {"name": "Include-Execution-Data", "type": "bool", "default": false, "description": "Collect finished executions with their node inputs and outputs instead of execution metadata only. Requires the executions dataset."},
+    {"name": "Lookback", "type": "int", "default": 0, "min": 0, "max": 2562047, "description": "Hours of executions to fetch on the first run with Include-Execution-Data. Zero starts one Request-Interval back."},
+    {"name": "Page-Size", "type": "int", "default": 100, "min": 1, "max": 250, "description": "The most records asked for in one request."},
+    {"name": "Max-Pages", "type": "int", "default": 1000, "min": 1, "max": 100000, "description": "The most pages one pass over a dataset may take."},
+    {"name": "Requests-Per-Minute", "type": "int", "default": 30, "min": 1, "max": 10000, "description": "The most requests sent to n8n in a minute."},
+    {"name": "Request-Interval", "type": "int", "default": 300, "min": 60, "max": 2592000, "description": "Seconds between passes once every dataset has been collected."}
+  ],
+  "http": {"allowedHosts": ["{host:Base-URL}"], "timeoutSeconds": 90},
+  "limits": {"memoryMB": 256},
+  "docs": [
+    {"name": "n8n public API", "link": "https://docs.n8n.io/api/"}
+  ]
+}

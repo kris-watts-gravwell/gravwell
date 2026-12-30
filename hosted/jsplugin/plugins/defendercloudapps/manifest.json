@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "kind": "DefenderCloudApps",
+  "id": "defendercloudapps.ingesters.gravwell.io",
+  "version": "1.0.0",
+  "description": "Polls the Microsoft Defender for Cloud Apps REST API for activities and alerts.",
+  "singleton": true,
+  "sha256": "d9978aee74da022db84dc1a13184d0429a2c51040f41fbd7b21d260b0831a9d7",
+  "streams": ["activity", "alert"],
+  "streamsFrom": "Api",
+  "defaultTagPrefix": "defendercloudapps",
+  "defaultUUID": "b2525b55-92ac-4b7e-8a2e-3559d07c7bdf",
+  "defaultIntervalSeconds": 60,
+  "config": [
+    {"name": "Api-URL", "type": "string", "required": true, "description": "The tenant's API URL, shown in the Defender portal under Settings, Cloud Apps, System, About, such as https://mytenant.us2.portal.cloudappsecurity.com. A path is kept in front of /api/v1, as in https://portal.cloudappsecurity.com/cas."},
+    {"name": "Api", "type": "[]string", "required": true, "enum": ["activity", "alert"], "description": "Which APIs to poll."},
+    {"name": "Auth", "type": "string", "default": "token", "enum": ["token", "oauth"], "description": "How to authenticate: token is a legacy API token, oauth is a Microsoft Entra application with a client secret."},
+    {"name": "Api-Token", "type": "secret", "requiredWhen": {"Field": "Auth", "Values": ["token"]}, "description": "The legacy API token, from Settings, Cloud Apps, System, API tokens."},
+    {"name": "Tenant-ID", "type": "string", "requiredWhen": {"Field": "Auth", "Values": ["oauth"]}, "description": "The Microsoft Entra directory (tenant) ID of the application."},
+    {"name": "Client-ID", "type": "string", "requiredWhen": {"Field": "Auth", "Values": ["oauth"]}, "description": "The application (client) ID. The application needs the Microsoft Cloud App Security permission Investigation.Read."},
+    {"name": "Client-Secret", "type": "secret", "requiredWhen": {"Field": "Auth", "Values": ["oauth"]}, "description": "The application's client secret."},
+    {"name": "Login-URL", "type": "string", "description": "The Microsoft Entra login endpoint to use in place of https://login.microsoftonline.com, for a national cloud."},
+    {"name": "Lookback", "type": "int", "default": 24, "min": 0, "description": "Hours of history to fetch on the first run."},
+    {"name": "Activity-Scan", "type": "bool", "default": true, "description": "Read activities in the API's scan mode, which is made for large result sets. When false, activities are read 100 at a time with skip and limit."},
+    {"name": "Activity-Sort-Field", "type": "string", "default": "date", "enum": ["date", "created"], "description": "The time activities are followed by: date is when the activity happened, created is when Defender for Cloud Apps saved it, which also picks up activities that arrive late."},
+    {"name": "Requests-Per-Minute", "type": "int", "default": 20, "min": 1, "max": 6000, "description": "The most requests sent to the API in a minute. The API allows a tenant 30."},
+    {"name": "Request-Interval", "type": "int", "default": 60, "min": 1, "description": "Seconds between polls once everything pending has been fetched."}
+  ],
+  "http": {"allowedHosts": ["{host:Api-URL}", "login.microsoftonline.com", "{host:Login-URL}"], "timeoutSeconds": 60},
+  "docs": [
+    {"name": "Defender for Cloud Apps REST API", "link": "https://learn.microsoft.com/en-us/defender-cloud-apps/api-introduction"},
+    {"name": "API access with application context", "link": "https://learn.microsoft.com/en-us/defender-cloud-apps/api-authentication-application"}
+  ]
+}

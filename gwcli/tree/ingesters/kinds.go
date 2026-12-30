@@ -9,14 +9,16 @@
 package ingesters
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/gwcli/action"
+	"github.com/gravwell/gravwell/v4/gwcli/clilog"
 	"github.com/gravwell/gravwell/v4/gwcli/connection"
 	"github.com/gravwell/gravwell/v4/gwcli/stylesheet"
+	ft "github.com/gravwell/gravwell/v4/gwcli/stylesheet/flagtext"
+	"github.com/gravwell/gravwell/v4/gwcli/stylesheet/phrases"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/scaffold"
 	"github.com/gravwell/gravwell/v4/gwcli/utilities/scaffold/scaffoldlist"
 	"github.com/spf13/cobra"
@@ -29,29 +31,38 @@ func newKindsNav() *cobra.Command {
 		short string = "see what ingesters can be configured to run"
 		long  string = "A kind is a type of configuration that at least one ingester has registered, such as a " +
 			"plugin. It is the prototype a runner is built from: it lists every variable a runner of that kind " +
-			"can set. A kind drops out of the catalog when no ingester registers it any more."
+			"can set.\n" +
+			"A kind belongs to the credential its ingesters registered it with. A kind that ingesters on two " +
+			"credentials have registered is listed once for each, and a runner is built from the one registered " +
+			"with the runner's own credential. A kind drops out of a credential's catalog when no ingester on that " +
+			"credential registers it any more."
 	)
 	return newNav(use, short, long, []string{"kind"}, listKinds(), getKinds())
 }
 
-// kindRow is one kind as the list shows it. All of it is written by a plugin's author.
+// kindRow is one kind, as registered with one credential, as the list shows it.
+// All of it but the credential is written by a plugin's author.
 type kindRow struct {
-	Kind        string
-	Singleton   bool
-	Version     string
-	Variables   int
-	Required    []string
-	Description string
+	Kind         string
+	Credential   string
+	CredentialID string
+	Singleton    bool
+	Version      string
+	Variables    int
+	Required     []string
+	Description  string
 }
 
-func toKindRow(k types.IngesterKind) kindRow {
+func toKindRow(k types.IngesterKind, names map[string]string) kindRow {
 	row := kindRow{
-		Kind:        clean(k.Kind),
-		Singleton:   k.Singleton,
-		Version:     clean(k.Metadata.Version),
-		Variables:   len(k.Variables),
-		Required:    []string{},
-		Description: clean(k.Metadata.Description),
+		Kind:         clean(k.Kind),
+		Credential:   clean(names[k.CredentialID]),
+		CredentialID: clean(k.CredentialID),
+		Singleton:    k.Singleton,
+		Version:      clean(k.Metadata.Version),
+		Variables:    len(k.Variables),
+		Required:     []string{},
+		Description:  clean(k.Metadata.Description),
 	}
 	for _, v := range k.Variables {
 		if v.Required {
@@ -64,23 +75,44 @@ func toKindRow(k types.IngesterKind) kindRow {
 func listKinds() action.Pair {
 	return scaffoldlist.NewListAction(
 		"list ingester kinds",
-		"Lists the kinds that ingesters have registered: the catalog of what a runner can configure.",
+		"Lists the kinds that ingesters have registered: the catalog of what a runner can configure. "+
+			"A kind is listed once for each credential its ingesters registered it with. "+
+			"--"+flagCredential+" lists one credential's kinds, which are the kinds a runner bound to it can be.",
 		kindRow{},
-		func(_ *pflag.FlagSet, params scaffoldlist.DataParameters) ([]kindRow, error) {
-			all, err := scaffold.CollectToLimit(params.QueryOptions, connection.Client.ListIngesterKinds)
+		func(fs *pflag.FlagSet, params scaffoldlist.DataParameters) ([]kindRow, error) {
+			opts := params.QueryOptions
+			if fs.Changed(flagCredential) {
+				arg, err := fs.GetString(flagCredential)
+				clilog.GetFlag(err)
+				cred, err := resolveCredential(arg)
+				if err != nil {
+					return nil, err
+				}
+				opts.Filters = append(opts.Filters, types.Filter{Key: "CredentialID", Operation: "=", Values: []any{cred.ID}})
+			}
+			all, err := scaffold.CollectToLimit(opts, connection.Client.ListIngesterCredentialKinds)
 			if err != nil {
 				return nil, err
 			}
+			names := credentialNames()
 			rows := make([]kindRow, len(all))
 			for i, k := range all {
-				rows[i] = toKindRow(k)
+				rows[i] = toKindRow(k, names)
 			}
 			return rows, nil
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions:     scaffold.CommonOptions{Requirements: adminOnly},
-			DefaultColumns:    []string{"Kind", "Singleton", "Version", "Variables", "Required"},
+			CommonOptions: scaffold.CommonOptions{
+				Example: "list --credential edge-hosts",
+				AddtlFlags: func() *pflag.FlagSet {
+					fs := &pflag.FlagSet{}
+					fs.String(flagCredential, "", "list only the kinds registered with this credential, by ID or name")
+					return fs
+				},
+				Requirements: adminOnly,
+			},
+			DefaultColumns:    []string{"Kind", "Credential", "Singleton", "Version", "Variables", "Required"},
 			QueryOptionsFlags: limitOnly,
 			EmptyMessage:      "no ingester has registered a kind",
 		})
@@ -132,26 +164,45 @@ func toVariableRows(kind string, vars []types.IngesterConfigVariable) []variable
 	return rows
 }
 
-func fetchKinds(names []string) ([]types.IngesterKind, error) {
+// kindErr words a failed read of a kind under a credential. A kind that is not found there may well be
+// registered with another credential, so the message says where it was looked for and how to see what is there.
+func kindErr(err error, kind string, cred types.IngesterCredential) error {
+	if phrases.IsNotFoundErr(err) {
+		return fmt.Errorf("%q is not a known ingester kind for credential %s: no ingester has registered it with that credential. "+
+			"`kinds list --%s` shows what one has", clean(kind), clean(cred.Name), flagCredential)
+	}
+	return fmt.Errorf("ingester kind %s: %v", clean(kind), err)
+}
+
+// fetchKinds reads each named kind as the ingesters on one credential registered it.
+func fetchKinds(fs *pflag.FlagSet) ([]types.IngesterKind, types.IngesterCredential, error) {
+	arg, err := fs.GetString(flagCredential)
+	clilog.GetFlag(err)
+	cred, err := resolveCredential(arg)
+	if err != nil {
+		return nil, cred, err
+	}
+	names := fs.Args()
 	out := make([]types.IngesterKind, len(names))
 	for i, name := range names {
-		k, err := connection.Client.GetIngesterKind(name)
+		k, err := connection.Client.GetIngesterKind(cred.ID, name)
 		if err != nil {
-			return nil, errors.New(apiErr(err, name, "ingester kind"))
+			return nil, cred, kindErr(err, name, cred)
 		}
 		out[i] = k
 	}
-	return out, nil
+	return out, cred, nil
 }
 
 func getKinds() action.Pair {
 	return scaffoldlist.NewListAction(
 		"get the variables of a kind",
-		"Shows each given kind's variables: what a runner of that kind can set, their types and which are required. "+
+		"Shows each given kind's variables as the ingesters on one credential registered it: what a runner of that "+
+			"kind, bound to that credential, can set, their types and which are required. "+
 			"Kind names are case-sensitive.",
 		variableRow{},
 		func(fs *pflag.FlagSet, _ scaffoldlist.DataParameters) ([]variableRow, error) {
-			kinds, err := fetchKinds(fs.Args())
+			kinds, _, err := fetchKinds(fs)
 			if err != nil {
 				return nil, err
 			}
@@ -164,24 +215,40 @@ func getKinds() action.Pair {
 		nil,
 		scaffoldlist.Options{
 			CommonOptions: scaffold.CommonOptions{
-				Use:          "get",
-				Example:      "get Okta",
+				Use:     "get",
+				Usage:   "get --" + flagCredential + "=" + ft.Mandatory("credential") + " " + ft.Mandatory("kind") + " " + ft.Optional("kind ..."),
+				Example: "get --credential edge-hosts Okta",
+				AddtlFlags: func() *pflag.FlagSet {
+					fs := &pflag.FlagSet{}
+					fs.String(flagCredential, "", "the credential whose registration of the kind to show, by ID or name")
+					return fs
+				},
 				Requirements: adminOnly,
 			},
 			DefaultColumns: []string{"Kind", "Name", "Type", "Required", "Enum", "Description"},
 			Pretty: func(fs *pflag.FlagSet, _ []string, _ map[string]string, _ scaffoldlist.DataParameters) (string, error) {
-				kinds, err := fetchKinds(fs.Args())
+				kinds, cred, err := fetchKinds(fs)
 				if err != nil {
 					return "", err
 				}
 				var sb strings.Builder
 				for _, k := range kinds {
-					sb.WriteString(prettyKind(k))
+					sb.WriteString(prettyKind(k, cred))
 					sb.WriteString("\n")
 				}
 				return strings.TrimRight(sb.String(), "\n"), nil
 			},
-			ValidateArgs:      getArgs("kind names"),
+			ValidateArgs: func(fs *pflag.FlagSet) (string, error) {
+				if inv, err := getArgs("kind names")(fs); inv != "" || err != nil {
+					return inv, err
+				}
+				if arg, err := fs.GetString(flagCredential); err != nil {
+					return "", err
+				} else if strings.TrimSpace(arg) == "" {
+					return "--" + flagCredential + " is required: a kind is read as one credential's ingesters registered it", nil
+				}
+				return "", nil
+			},
 			QueryOptionsFlags: scaffold.QOOmit{Everything: true},
 		})
 }
@@ -231,7 +298,7 @@ func quoteAll(l []string) []string {
 	return out
 }
 
-func prettyKind(k types.IngesterKind) string {
+func prettyKind(k types.IngesterKind, cred types.IngesterCredential) string {
 	var docs strings.Builder
 	for i, d := range k.Metadata.Documentation {
 		if i > 0 {
@@ -242,6 +309,7 @@ func prettyKind(k types.IngesterKind) string {
 	return box(k.Kind, prettyWidth,
 		section{StylizedTitle: "Kind", Contents: fields(12,
 			"Kind", clean(k.Kind),
+			"Credential", withName(cred.ID, map[string]string{cred.ID: cred.Name}),
 			"Singleton", yesNo(k.Singleton),
 			"Version", clean(k.Metadata.Version),
 			"Description", clean(k.Metadata.Description),

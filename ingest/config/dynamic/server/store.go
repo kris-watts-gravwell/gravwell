@@ -18,7 +18,7 @@ import (
 // ingester registers, what it reports, and what it should be running.
 //
 // It is separate from Store because NewAPI needs only this.  A caller that wants to serve
-// ingesters without also serving a management interface implements four methods instead of
+// ingesters without also serving a management interface implements five methods instead of
 // sixteen, and the split says plainly which of them the wire depends on.
 //
 // Two rules run through the whole thing and are the caller's to honour, not the backend's
@@ -55,9 +55,29 @@ type ProtocolStore interface {
 	// dynamic.RunnerQuery.Matches rather than asking the backend to understand
 	// assignments.
 	Runners() ([]dynamic.RunnerDefinition, error)
+
+	// Kind is the registration of one kind under one credential, with CredentialID set to
+	// that credential, or ErrNotFound when no ingester record filed under the credential
+	// has registered the kind.  The nil credential has no registrations, so it is
+	// ErrNotFound too.
+	//
+	// A registration is never found by its kind alone.  It is written by whoever holds a
+	// credential, and a runner is bound to one credential and delivered only to ingesters
+	// that connected with it, so the registration that describes a runner is the one made
+	// under the runner's own credential and no other.  Answering from another credential's
+	// registration would let its holders decide the types, the required members and the
+	// singleton rule of runners that are not theirs.
+	//
+	// Where several records under one credential have registered the kind, the most
+	// recently registered is the one returned.  Holders of one credential are trusted
+	// alike, so that is a choice between equals.
+	//
+	// It is here rather than on Store because the protocol half reads it: whether a runner
+	// is a singleton is this registration's word, see Singleton.
+	Kind(kind string, credential uuid.UUID) (dynamic.RunnerDefinition, error)
 }
 
-// Store is everything the server half needs persisted: the protocol's four, plus what a
+// Store is everything the server half needs persisted: the protocol's five, plus what a
 // management interface reads and writes.
 //
 // It is deliberately not a SQL interface.  The Gravwell webserver backs this with the
@@ -69,24 +89,20 @@ type Store interface {
 
 	// --- the catalog: what can be configured ---
 
-	// Kinds is one definition per kind across every ingester.  Where two ingesters have
-	// registered the same kind, see the note on collisions in TestStore: the rule is the
-	// backend's to state and a consumer that cannot live with it should read
-	// IngesterKinds instead.
+	// Kinds is the catalog: one definition for each kind under each credential that has
+	// registered it, the same one Kind returns for that pair, with CredentialID saying
+	// which credential it belongs to.  A kind registered under two credentials is two
+	// entries, and neither is merged into or shadowed by the other: an interface lists
+	// them apart and reads a runner's icon, description and links from the entry for the
+	// runner's own credential.  A kind that ships no metadata has a nil Metadata rather
+	// than an empty one.
 	Kinds() ([]dynamic.RunnerDefinition, error)
 
-	// Kind is one registration, or ErrNotFound.
-	Kind(kind string) (dynamic.RunnerDefinition, error)
-
-	// KindMetadata is the icon, documentation and version each kind ships, keyed by kind.
-	// A kind that describes nothing is absent rather than present and empty, so a caller
-	// can tell "this plugin describes itself" from "this plugin does not".
-	KindMetadata() (map[string]*dynamic.RunnerMetadata, error)
-
-	// KindIngesters is the ingester records that have registered a kind, which is the
-	// legal set of pin targets: pinning to one that has not registered it produces a
-	// runner that is never delivered.  A UUID registered under two credentials appears
-	// once for each.
+	// KindIngesters is the ingester records that have registered a kind, under any
+	// credential.  A UUID registered under two credentials appears once for each.  The
+	// legal pin targets for a runner are the ones filed under the runner's own
+	// credential: pinning to a record under another, or to one that has not registered
+	// the kind, produces a runner that is never delivered.
 	KindIngesters(kind string) ([]Ingester, error)
 
 	// --- the fleet: who can run what ---
@@ -139,6 +155,11 @@ type Store interface {
 	//
 	// Metadata is not stored.  An icon and a version describe a plugin, not one
 	// configuration of it, and the registration already holds them.
+	//
+	// Singleton is not stored either, and Runner and Runners always answer with it
+	// false.  Whether a runner is a singleton is what its credential's registration of
+	// its kind says at the moment it is asked, see Singleton.  A copy kept on the runner
+	// outlives the registration that justified it, and nothing could ever clear it.
 	PutRunner(rd dynamic.RunnerDefinition) error
 
 	// DeleteRunner removes a runner and, in the same transaction, every status any

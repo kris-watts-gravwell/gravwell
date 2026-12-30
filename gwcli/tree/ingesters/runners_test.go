@@ -208,7 +208,7 @@ func TestReadValueFiles(t *testing.T) {
 	}
 }
 
-const kindJSON = `{"Kind":"Okta","Singleton":false,"Metadata":{"Description":"","Documentation":[],"Icon":"","Version":"1.2.0"},"Variables":[
+const kindJSON = `{"Kind":"Okta","CredentialID":"` + credA + `","Singleton":false,"Metadata":{"Description":"","Documentation":[],"Icon":"","Version":"1.2.0"},"Variables":[
  {"Name":"Domain","Type":"string","Description":"","Enum":[],"Metadata":{},"Required":true,"RequiredNow":true,"RequiredWhen":null,"Value":""},
  {"Name":"Token","Type":"secret","Description":"","Enum":[],"Metadata":{},"Required":true,"RequiredNow":true,"RequiredWhen":null,"Set":false},
  {"Name":"Batch-Size","Type":"int","Description":"","Enum":[],"Metadata":{},"Required":false,"RequiredNow":false,"RequiredWhen":null,"Value":null}]}`
@@ -230,7 +230,9 @@ func newRunnerFake(t *testing.T, singleton, orphaned bool) *fakeAPI {
 	t.Helper()
 	f := newFake(t)
 	r := runnerJSON(singleton, orphaned)
-	f.on("GET /api/ingester-kinds/Okta", kindJSON)
+	// ingesters on both credentials have registered Okta
+	f.on("GET /api/ingester-credentials/"+credA+"/kinds/Okta", kindJSON)
+	f.on("GET /api/ingester-credentials/"+credB+"/kinds/Okta", strings.Replace(kindJSON, credA, credB, 1))
 	f.on("POST /api/list/ingester-runners", list(r))
 	f.on("GET /api/ingester-runners/"+runnerA, r)
 	f.on("POST /api/ingester-runners", r)
@@ -278,6 +280,44 @@ func TestCreateRunnerWithoutAssignment(t *testing.T) {
 	}
 	if !strings.Contains(out, "revoked") {
 		t.Errorf("nothing says the credential is revoked: %s", out)
+	}
+}
+
+// A runner is built from the kind as its own credential's ingesters registered it. A credential whose
+// ingesters have not registered the kind can't have a runner of it, whoever else has, and its variables are
+// never taken from another credential's registration.
+func TestCreateRunnerReadsTheKindUnderItsCredential(t *testing.T) {
+	f := newFake(t)
+	f.on("GET /api/ingester-credentials/"+credA+"/kinds/Okta", kindJSON)
+	// the other credential's Okta has no Domain, and one variable of its own
+	f.on("GET /api/ingester-credentials/"+credB+"/kinds/Okta", `{"Kind":"Okta","CredentialID":"`+credB+`","Singleton":false,
+		"Metadata":{"Description":"","Documentation":[],"Icon":"","Version":""},"Variables":[
+		{"Name":"Tenant","Type":"string","Description":"","Enum":[],"Metadata":{},"Required":false,"RequiredNow":false,"RequiredWhen":null,"Value":""}]}`)
+	f.on("POST /api/ingester-runners", runnerJSON(false, false))
+
+	mustRun(t, createRunner(), "--name", "r", "--kind", "Okta", "--credential", "branch", "--set", "Tenant=acme")
+	want := `POST /api/ingester-runners {"Name":"r","Kind":"Okta","CredentialID":"` + credB + `","Variables":[{"Name":"Tenant","Value":"acme"}]}`
+	if got := f.writes(); !slices.Equal(got, []string{want}) {
+		t.Fatalf("sent\n  %v\nwant\n  %s", got, want)
+	}
+	// a variable only the other credential's registration has is not one of this credential's
+	f.seen = nil
+	if msg := mustFail(t, createRunner(), "--name", "r", "--kind", "Okta", "--credential", "branch", "--set", "Domain=x"); !strings.Contains(msg, `no variable "Domain"`) {
+		t.Errorf("a variable from another credential's registration: %s", msg)
+	}
+	// and a kind only another credential registered is refused before anything is sent
+	f.on("GET /api/ingester-credentials/"+credA+"/kinds/Slack", strings.Replace(kindJSON, "Okta", "Slack", 1))
+	msg := mustFail(t, createRunner(), "--name", "r", "--kind", "Slack", "--credential", "branch")
+	if !strings.Contains(msg, `"Slack" is not a known ingester kind for credential branch`) {
+		t.Errorf("a kind the credential has not registered: %s", msg)
+	}
+	if got := f.writes(); len(got) != 0 {
+		t.Fatalf("a refused create sent %v", got)
+	}
+	for _, c := range f.calls(http.MethodGet) {
+		if strings.Contains(c, credA+"/kinds/") {
+			t.Errorf("the kind was read under a credential the runner is not bound to: %s", c)
+		}
 	}
 }
 

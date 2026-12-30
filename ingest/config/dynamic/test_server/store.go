@@ -63,14 +63,19 @@ type Store struct {
 	// statuses is what each ingester record last said about each runner, by record then
 	// runner.  Nested that way round because a report replaces one record's whole set.
 	statuses map[server.IngesterKey]map[uuid.UUID]server.StatusRow
+
+	// registrations counts every ReplaceKinds, which is what orders two of them
+	registrations uint64
 }
 
-// ingesterRecord is one ingester as this store remembers it.  registered orders the
-// most-recent-wins tiebreak in Kinds, and is the same instant as LastSeen rather than a
-// second clock that could disagree with it.
+// ingesterRecord is one ingester as this store remembers it.  registered is when it last
+// registered, which is its LastSeen.  seq is which registration that was, and is what
+// decides the newest of two records under one credential that registered the same kind:
+// a count cannot tie the way two readings of a clock can.
 type ingesterRecord struct {
 	class      string
 	registered time.Time
+	seq        uint64
 }
 
 var _ server.Store = (*Store)(nil)
@@ -133,7 +138,8 @@ func (s *Store) ReplaceKinds(key server.IngesterKey, class string, kinds []dynam
 	s.kinds[key] = next
 	// remember the ingester itself, which is what lets the interface offer a real list of
 	// UUIDs and classes to assign to rather than asking an operator to type them
-	s.ingesters[key] = ingesterRecord{class: class, registered: time.Now()}
+	s.registrations++
+	s.ingesters[key] = ingesterRecord{class: class, registered: time.Now(), seq: s.registrations}
 	return nil
 }
 
@@ -161,74 +167,90 @@ func (s *Store) definitionsLocked(set map[string][]byte) (r []dynamic.RunnerDefi
 	return
 }
 
-// Kinds lists the distinct kinds across every ingester, which is what the interface offers
-// to configure.  Two ingesters advertising the same kind collapse to one entry and the most
-// recently registered wins, because the operator is choosing a kind to configure rather
-// than choosing an ingester.  A consumer that needs to tell two builds apart reads
-// IngesterKinds instead.
+// catalogKey names one catalog entry: a kind under a credential.
+type catalogKey struct {
+	kind       string
+	credential uuid.UUID
+}
+
+// catalogLocked is the catalog: the newest registration of each kind under each
+// credential.  Two ingesters on one credential advertising the same kind collapse to one
+// entry and the most recently registered wins, because holders of one credential are
+// trusted alike and an operator is choosing a kind to configure rather than an ingester.
+// Two credentials advertising the same kind never collapse, see server.ProtocolStore.
+// The caller holds the lock.
+func (s *Store) catalogLocked() map[catalogKey][]byte {
+	type entry struct {
+		blob []byte
+		seq  uint64
+	}
+	best := map[catalogKey]entry{}
+	for key, set := range s.kinds {
+		seq := s.ingesters[key].seq
+		for kind, blob := range set {
+			ck := catalogKey{kind: kind, credential: key.Credential}
+			if cur, ok := best[ck]; ok && seq <= cur.seq {
+				continue
+			}
+			best[ck] = entry{blob: blob, seq: seq}
+		}
+	}
+	flat := make(map[catalogKey][]byte, len(best))
+	for ck, e := range best {
+		flat[ck] = e.blob
+	}
+	return flat
+}
+
+// catalogEntry decodes one catalog entry and says which credential it belongs to.  A
+// registration is stored without a credential of its own, see server.NormalizeKind: the
+// one it is filed under is the only one it has.
+func catalogEntry(ck catalogKey, blob []byte) (rd dynamic.RunnerDefinition, err error) {
+	if rd, err = decode(blob); err == nil {
+		rd.CredentialID = ck.credential
+	}
+	return
+}
+
+// Kinds lists the catalog, which is what the interface offers to configure: one entry for
+// each kind under each credential that has registered it, by kind and then credential.
 func (s *Store) Kinds() (r []dynamic.RunnerDefinition, err error) {
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
 
-	type entry struct {
-		blob []byte
-		when time.Time
+	flat := s.catalogLocked()
+	keys := make([]catalogKey, 0, len(flat))
+	for ck := range flat {
+		keys = append(keys, ck)
 	}
-	best := map[string]entry{}
-	for ingester, set := range s.kinds {
-		when := s.ingesters[ingester].registered
-		for kind, blob := range set {
-			if cur, ok := best[kind]; ok && !when.After(cur.when) {
-				continue
-			}
-			best[kind] = entry{blob: blob, when: when}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].kind != keys[j].kind {
+			return keys[i].kind < keys[j].kind
 		}
+		return keys[i].credential.String() < keys[j].credential.String()
+	})
+	for _, ck := range keys {
+		rd, derr := catalogEntry(ck, flat[ck])
+		if derr != nil {
+			return nil, derr
+		}
+		r = append(r, rd)
 	}
-	flat := make(map[string][]byte, len(best))
-	for kind, e := range best {
-		flat[kind] = e.blob
-	}
-	return s.definitionsLocked(flat)
+	return
 }
 
-// Kind fetches one registration, preferring the most recently registered where several
-// ingesters have it, the same rule Kinds applies.
-func (s *Store) Kind(kind string) (rd dynamic.RunnerDefinition, err error) {
+// Kind fetches the registration of one kind under one credential, the same entry Kinds
+// lists for that pair.  A kind that only other credentials have registered is not found.
+func (s *Store) Kind(kind string, credential uuid.UUID) (rd dynamic.RunnerDefinition, err error) {
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
 
-	var blob []byte
-	var when time.Time
-	for ingester, set := range s.kinds {
-		cur, ok := set[kind]
-		if !ok {
-			continue
-		}
-		if at := s.ingesters[ingester].registered; blob == nil || at.After(when) {
-			blob, when = cur, at
-		}
+	ck := catalogKey{kind: kind, credential: credential}
+	blob, ok := s.catalogLocked()[ck]
+	if !ok || credential == uuid.Nil() {
+		return rd, fmt.Errorf("kind %s is not registered with credential %v: %w", kind, credential, server.ErrNotFound)
 	}
-	if blob == nil {
-		return rd, fmt.Errorf("kind %s %w", kind, server.ErrNotFound)
-	}
-	return decode(blob)
-}
-
-// KindMetadata is the description each kind ships with, keyed by kind.  A kind with no
-// metadata is absent from the map rather than present and empty, so a caller can tell "this
-// plugin describes itself" from "this plugin does not".
-func (s *Store) KindMetadata() (r map[string]*dynamic.RunnerMetadata, err error) {
-	kinds, err := s.Kinds()
-	if err != nil {
-		return nil, err
-	}
-	r = make(map[string]*dynamic.RunnerMetadata, len(kinds))
-	for _, rd := range kinds {
-		if rd.Metadata != nil {
-			r[rd.Kind] = rd.Metadata
-		}
-	}
-	return
+	return catalogEntry(ck, blob)
 }
 
 // Ingesters lists every ingester record that has ever registered, newest first, with the
@@ -370,7 +392,11 @@ func (s *Store) dropLocked(pick func(server.IngesterKey) bool) (known bool) {
 // configuration of it, and the registration already holds them: keeping a copy on every
 // runner would store the same SVG once per configured instance and ship it back down to
 // every ingester on every poll, to say something they already know.  The interface looks a
-// runner's icon up through its kind, see KindMetadata.
+// runner's icon up through its kind and credential, see Kinds.
+//
+// The singleton flag is dropped too.  It is read from the runner's credential's
+// registration of its kind whenever it is needed, see server.Singleton, and a copy kept
+// here would outlive the registration that justified it.
 func (s *Store) PutRunner(rd dynamic.RunnerDefinition) error {
 	if rd.Kind == `` {
 		return errors.New("runner has no kind")
@@ -379,7 +405,7 @@ func (s *Store) PutRunner(rd dynamic.RunnerDefinition) error {
 	} else if rd.UUID == uuid.Nil() {
 		return errors.New("runner has no UUID")
 	}
-	rd.Metadata = nil // a copy, the caller's definition is untouched
+	rd.Metadata, rd.Singleton = nil, false // a copy, the caller's definition is untouched
 	blob, err := encode(rd)
 	if err != nil {
 		return err

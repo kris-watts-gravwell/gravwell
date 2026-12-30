@@ -35,12 +35,16 @@ import (
 // replace-not-merge on both write paths, and the since carry-forward. Both are the
 // difference between a screen an operator can trust and one with a stale red mark on it.
 //
-// Two behaviours are deliberately NOT asserted here, because they are the backend's to
-// state rather than the interface's:
+// A third is a security boundary rather than a convenience: the catalog is scoped to the
+// credential. A kind registered under one credential is never the answer for another, see
+// CatalogPerCredential, and a backend that answers by kind alone fails it.
 //
-//   - Which definition Kinds returns when two ingesters have registered the same kind.
-//     The suite only requires that exactly one comes back per kind. A consumer that needs
-//     to know which reads IngesterKinds instead.
+// Two behaviours are deliberately NOT asserted here:
+//
+//   - Which definition wins when two ingesters on one credential have registered the same
+//     kind. The interface says the most recently registered, but how finely a backend can
+//     tell two registrations apart in time is its own, so the suite only requires that
+//     exactly one comes back for each kind and credential.
 //   - Ordering beyond what the interface documents. Runners and Kinds are checked as sets.
 func TestStore(t *testing.T, newStore func(t *testing.T) Store) {
 	t.Helper()
@@ -53,8 +57,10 @@ func TestStore(t *testing.T, newStore func(t *testing.T) Store) {
 		{`ReplaceKindsStampsIngester`, testStoreReplaceKindsStampsIngester},
 		{`KindLookup`, testStoreKindLookup},
 		{`KindMetadata`, testStoreKindMetadata},
+		{`CatalogPerCredential`, testStoreCatalogPerCredential},
 		{`KindIngesters`, testStoreKindIngesters},
 		{`RunnerRoundTrip`, testStoreRunnerRoundTrip},
+		{`RunnerSingletonNotStored`, testStoreRunnerSingletonNotStored},
 		{`RunnerNameUniqueness`, testStoreRunnerNameUniqueness},
 		{`DeleteRunner`, testStoreDeleteRunner},
 		{`ReplaceStatusesReplaces`, testStoreReplaceStatusesReplaces},
@@ -159,10 +165,8 @@ func testStoreEmpty(t *testing.T, s Store) {
 	} else if len(rows) != 0 {
 		t.Errorf("an empty store holds %d statuses", len(rows))
 	}
-	if md, err := s.KindMetadata(); err != nil {
-		t.Errorf("KindMetadata on an empty store failed: %v", err)
-	} else if len(md) != 0 {
-		t.Errorf("an empty store holds metadata for %d kinds", len(md))
+	if _, err := s.Kind(`tester`, suiteCredential); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Kind on an empty store: %v, want ErrNotFound", err)
 	}
 }
 
@@ -194,17 +198,28 @@ func testStoreReplaceKindsReplaces(t *testing.T, s Store) {
 	if _, ok := got[`retired`]; ok {
 		t.Error("a kind dropped from the build survived a re-registration, the set was merged rather than replaced")
 	}
-	if _, err = s.Kind(`retired`); !errors.Is(err, ErrNotFound) {
+	if _, err = s.Kind(`retired`, suiteCredential); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Kind(retired) after it was dropped: %v, want ErrNotFound", err)
 	}
 
-	// one entry per kind in the catalog, whichever definition that is
+	// a second ingester on the same credential registering the same kinds does not make
+	// a second catalog entry: one for each kind and credential, whichever definition
+	// that is
+	if err = s.ReplaceKinds(rec(mustUUID(t)), `hosted`, []dynamic.RunnerDefinition{
+		kindDef(`tester`), kindDef(`sqs`),
+	}); err != nil {
+		t.Fatalf("failed to register a second ingester: %v", err)
+	}
 	if kinds, err = s.Kinds(); err != nil {
 		t.Fatalf("failed to list kinds: %v", err)
 	}
-	for kind, n := range kindNames(kinds) {
+	got = kindNames(kinds)
+	if len(got) != 2 {
+		t.Errorf("the catalog lists %v, want tester and sqs", got)
+	}
+	for kind, n := range got {
 		if n != 1 {
-			t.Errorf("the catalog lists kind %s %d times, want once", kind, n)
+			t.Errorf("the catalog lists kind %s %d times for one credential, want once", kind, n)
 		}
 	}
 }
@@ -275,19 +290,32 @@ func testStoreReplaceKindsStampsIngester(t *testing.T, s Store) {
 	}
 }
 
-// testStoreKindLookup covers Kind: a registration comes back with its identity stripped,
-// and an unknown kind is ErrNotFound rather than a zero value a caller has to inspect.
+// testStoreKindLookup covers Kind: a registration comes back with its identity stripped
+// and the credential it was made under, and an unknown kind is ErrNotFound rather than a
+// zero value a caller has to inspect.
 func testStoreKindLookup(t *testing.T, s Store) {
 	id := mustUUID(t)
-	// identity on a registration is noise and must not be stored, see NormalizeKind
+	// identity on a registration is noise and must not be stored, see NormalizeKind.  A
+	// credential it claims is worse than noise: the one it is filed under is the one the
+	// session proved, never one the body named.
+	claimed := mustUUID(t)
 	dirty := kindDef(`tester`)
-	dirty.Name, dirty.UUID = `should-not-persist`, mustUUID(t)
+	dirty.Name, dirty.UUID, dirty.CredentialID = `should-not-persist`, mustUUID(t), claimed
 	if err := s.ReplaceKinds(rec(id), `hosted`, []dynamic.RunnerDefinition{dirty}); err != nil {
 		t.Fatalf("failed to register: %v", err)
 	}
-	rd, err := s.Kind(`tester`)
+	rd, err := s.Kind(`tester`, suiteCredential)
 	if err != nil {
 		t.Fatalf("failed to read kind tester: %v", err)
+	}
+	if rd.CredentialID != suiteCredential {
+		t.Errorf("the registration came back under credential %v, want the one it was made under, %v", rd.CredentialID, suiteCredential)
+	}
+	if _, err = s.Kind(`tester`, claimed); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a registration was filed under the credential its body claimed: %v, want ErrNotFound", err)
+	}
+	if _, err = s.Kind(`tester`, uuid.Nil()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Kind under the nil credential: %v, want ErrNotFound", err)
 	}
 	if rd.Kind != `tester` {
 		t.Errorf("read back kind %q, want tester", rd.Kind)
@@ -301,14 +329,15 @@ func testStoreKindLookup(t *testing.T, s Store) {
 	if len(rd.Variables) != 1 || rd.Variables[0].Name != `Target` {
 		t.Errorf("variables did not survive storage: %+v", rd.Variables)
 	}
-	if _, err = s.Kind(`nonesuch`); !errors.Is(err, ErrNotFound) {
+	if _, err = s.Kind(`nonesuch`, suiteCredential); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Kind on an unregistered kind: %v, want ErrNotFound", err)
 	}
 }
 
-// testStoreKindMetadata covers the absent-versus-empty rule: a kind that describes itself
-// is in the map, a kind that does not is missing from it rather than present and empty.
-// An interface uses that to tell "no icon" from "no metadata at all".
+// testStoreKindMetadata covers what a plugin says about itself. It rides on the
+// registration, so it comes back from Kind and Kinds for the credential it was registered
+// under, and a kind that describes nothing has a nil Metadata rather than an empty one. An
+// interface uses that to tell "no icon" from "no metadata at all".
 func testStoreKindMetadata(t *testing.T, s Store) {
 	described := kindDef(`described`)
 	described.Metadata = &dynamic.RunnerMetadata{
@@ -321,28 +350,152 @@ func testStoreKindMetadata(t *testing.T, s Store) {
 	}); err != nil {
 		t.Fatalf("failed to register: %v", err)
 	}
-	md, err := s.KindMetadata()
+	kinds, err := s.Kinds()
 	if err != nil {
-		t.Fatalf("failed to read metadata: %v", err)
+		t.Fatalf("failed to list kinds: %v", err)
 	}
-	if _, ok := md[`bare`]; ok {
-		t.Error("a kind with no metadata is present in the map, a caller cannot tell it apart from one that describes nothing")
+	listed := map[string]*dynamic.RunnerMetadata{}
+	for _, rd := range kinds {
+		listed[rd.Kind] = rd.Metadata
 	}
-	got, ok := md[`described`]
-	if !ok {
-		t.Fatal("a kind that describes itself is missing from the metadata map")
+	if md, ok := listed[`bare`]; !ok {
+		t.Error("a kind with no metadata is missing from the catalog")
+	} else if md != nil {
+		t.Error("a kind with no metadata came back with some, a caller cannot tell it apart from one that describes nothing")
 	}
-	if got == nil {
-		t.Fatal("metadata for a described kind is nil")
+	bare, err := s.Kind(`bare`, suiteCredential)
+	if err != nil {
+		t.Fatalf("failed to read kind bare: %v", err)
+	} else if bare.Metadata != nil {
+		t.Error("Kind gave a kind with no metadata some")
 	}
-	if got.Icon == `` {
-		t.Error("the icon did not survive storage")
+	one, err := s.Kind(`described`, suiteCredential)
+	if err != nil {
+		t.Fatalf("failed to read kind described: %v", err)
 	}
-	if len(got.Documentation) != 1 || got.Documentation[0].Name != `guide` {
-		t.Errorf("documentation did not survive storage: %+v", got.Documentation)
+	for from, got := range map[string]*dynamic.RunnerMetadata{`Kinds`: listed[`described`], `Kind`: one.Metadata} {
+		if got == nil {
+			t.Errorf("%s lost the metadata of a kind that describes itself", from)
+			continue
+		}
+		if got.Icon == `` {
+			t.Errorf("%s: the icon did not survive storage", from)
+		}
+		if len(got.Documentation) != 1 || got.Documentation[0].Name != `guide` {
+			t.Errorf("%s: documentation did not survive storage: %+v", from, got.Documentation)
+		}
+		if want := dynamic.Version(`1.2.3`); got.Version != want {
+			t.Errorf("%s: version came back %v, want %v", from, got.Version, want)
+		}
 	}
-	if want := dynamic.Version(`1.2.3`); got.Version != want {
-		t.Errorf("version came back %v, want %v", got.Version, want)
+}
+
+// testStoreCatalogPerCredential is the reason Kind takes a credential. A registration is
+// written by whoever holds a credential, and it decides the types, the required members,
+// the description and the singleton rule of the runners it describes. Those runners are
+// only ever the ones bound to the same credential, so nothing registered under one
+// credential may be the answer for another: not while the other has its own registration
+// of the kind, not when the other registered later or earlier, and not when the other has
+// none at all. A store that answers by kind alone lets any credential's holder rewrite
+// what an operator sees, and what the server enforces, for every other credential.
+func testStoreCatalogPerCredential(t *testing.T, s Store) {
+	other := mustUUID(t)
+	mine, theirs := rec(mustUUID(t)), IngesterKey{UUID: mustUUID(t), Credential: other}
+
+	// the same kind under both, told apart by everything a registration can say
+	ours := kindDef(`okta`)
+	ours.Metadata = &dynamic.RunnerMetadata{Description: `ours`}
+	planted := dynamic.RunnerDefinition{
+		Kind:      `okta`,
+		Singleton: true,
+		Variables: []dynamic.Variable{{Name: `Planted`, Type: dynamic.ValueType(`string`), Required: true}},
+		Metadata:  &dynamic.RunnerMetadata{Description: `theirs`},
+	}
+	isOurs := func(rd dynamic.RunnerDefinition) bool {
+		return !rd.Singleton && len(rd.Variables) == 1 && rd.Variables[0].Name == `Target` &&
+			rd.Metadata != nil && rd.Metadata.Description == `ours` && rd.CredentialID == suiteCredential
+	}
+	isTheirs := func(rd dynamic.RunnerDefinition) bool {
+		return rd.Singleton && len(rd.Variables) == 1 && rd.Variables[0].Name == `Planted` &&
+			rd.Metadata != nil && rd.Metadata.Description == `theirs` && rd.CredentialID == other
+	}
+	check := func(when string) {
+		t.Helper()
+		if rd, err := s.Kind(`okta`, suiteCredential); err != nil {
+			t.Fatalf("%s: failed to read our registration: %v", when, err)
+		} else if !isOurs(rd) {
+			t.Fatalf("%s: our credential's okta is %+v, another credential's registration reached it", when, rd)
+		}
+		if rd, err := s.Kind(`okta`, other); err != nil {
+			t.Fatalf("%s: failed to read their registration: %v", when, err)
+		} else if !isTheirs(rd) {
+			t.Fatalf("%s: their credential's okta is %+v, want their own registration", when, rd)
+		}
+		kinds, err := s.Kinds()
+		if err != nil {
+			t.Fatalf("%s: failed to list kinds: %v", when, err)
+		}
+		var nOurs, nTheirs int
+		for _, rd := range kinds {
+			switch {
+			case rd.Kind != `okta`:
+			case isOurs(rd):
+				nOurs++
+			case isTheirs(rd):
+				nTheirs++
+			default:
+				t.Errorf("%s: the catalog lists an okta that is neither credential's own: %+v", when, rd)
+			}
+		}
+		if nOurs != 1 || nTheirs != 1 {
+			t.Errorf("%s: the catalog lists okta %d times for our credential and %d for theirs, want once each", when, nOurs, nTheirs)
+		}
+	}
+
+	// theirs is the newer registration
+	if err := s.ReplaceKinds(mine, `hosted`, []dynamic.RunnerDefinition{ours}); err != nil {
+		t.Fatalf("failed to register under our credential: %v", err)
+	}
+	if err := s.ReplaceKinds(theirs, `hosted`, []dynamic.RunnerDefinition{planted, kindDef(`wiz`)}); err != nil {
+		t.Fatalf("failed to register under their credential: %v", err)
+	}
+	check(`with theirs registered last`)
+	// and then ours is
+	if err := s.ReplaceKinds(mine, `hosted`, []dynamic.RunnerDefinition{ours}); err != nil {
+		t.Fatalf("failed to re-register under our credential: %v", err)
+	}
+	check(`with ours registered last`)
+
+	// a kind only they registered does not exist for us, and one nobody registered under
+	// a third credential does not exist for it, whoever else has it
+	if _, err := s.Kind(`wiz`, suiteCredential); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a kind only another credential registered was found under ours: %v, want ErrNotFound", err)
+	}
+	if _, err := s.Kind(`okta`, mustUUID(t)); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a credential with no registrations was answered from another's: %v, want ErrNotFound", err)
+	}
+
+	// dropping the kind from our build takes it out of our catalog and leaves theirs, and
+	// does not make theirs ours
+	if err := s.ReplaceKinds(mine, `hosted`, nil); err != nil {
+		t.Fatalf("failed to empty our registration: %v", err)
+	}
+	if _, err := s.Kind(`okta`, suiteCredential); !errors.Is(err, ErrNotFound) {
+		t.Errorf("after we dropped okta our credential is answered with: %v, want ErrNotFound", err)
+	}
+	if rd, err := s.Kind(`okta`, other); err != nil {
+		t.Errorf("dropping okta under our credential took theirs: %v", err)
+	} else if !isTheirs(rd) {
+		t.Errorf("dropping okta under our credential changed theirs to %+v", rd)
+	}
+	kinds, err := s.Kinds()
+	if err != nil {
+		t.Fatalf("failed to list kinds: %v", err)
+	}
+	for _, rd := range kinds {
+		if rd.CredentialID != other {
+			t.Errorf("the catalog still lists %s under %v, which has nothing registered", rd.Kind, rd.CredentialID)
+		}
 	}
 }
 
@@ -461,6 +614,38 @@ func testStoreRunnerRoundTrip(t *testing.T, s Store) {
 		if err = s.PutRunner(bad.rd); err == nil {
 			t.Errorf("a runner with %s was accepted", bad.why)
 		}
+	}
+}
+
+// testStoreRunnerSingletonNotStored covers a flag that is read from the catalog and never
+// kept, see Singleton. A stored copy is how a runner stayed a singleton after the
+// registration that said so was gone, and how one credential's registration could mark a
+// runner bound to another for good. Whatever a caller puts, the runner reads back without
+// it, from both reads.
+func testStoreRunnerSingletonNotStored(t *testing.T, s Store) {
+	id := mustUUID(t)
+	rd := runnerDef(`tester`, `only`, id)
+	rd.Singleton, rd.CredentialID = true, suiteCredential
+	rd.Assigned = &dynamic.Assignment{UUIDs: []uuid.UUID{mustUUID(t)}}
+	if err := s.PutRunner(rd); err != nil {
+		t.Fatalf("failed to store a runner: %v", err)
+	}
+	if !rd.Singleton {
+		t.Error("storing a runner changed the caller's definition")
+	}
+	if got, err := s.Runner(id); err != nil {
+		t.Fatalf("failed to read the runner back: %v", err)
+	} else if got.Singleton {
+		t.Error("Runner handed back a stored singleton flag")
+	}
+	runners, err := s.Runners()
+	if err != nil {
+		t.Fatalf("failed to list runners: %v", err)
+	}
+	if len(runners) != 1 {
+		t.Fatalf("one runner was stored and %d are listed", len(runners))
+	} else if runners[0].Singleton {
+		t.Error("Runners handed back a stored singleton flag")
 	}
 }
 
@@ -712,7 +897,7 @@ func testStoreForgetIngester(t *testing.T, s Store) {
 	} else if len(kinds) != 0 {
 		t.Errorf("the forgotten ingester still advertises %d kinds", len(kinds))
 	}
-	if _, err := s.Kind(`sqs`); !errors.Is(err, ErrNotFound) {
+	if _, err := s.Kind(`sqs`, suiteCredential); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a kind only the forgotten ingester registered is still in the catalog: %v", err)
 	}
 	for _, ing := range mustKindIngesters(t, s, `tester`) {
@@ -808,7 +993,7 @@ func testStoreForgetIngesterThenReRegister(t *testing.T, s Store) {
 	if len(ings[0].Kinds) != 1 || ings[0].Kinds[0] != `tester` {
 		t.Errorf("the re-registered ingester advertises %v, want [tester]", ings[0].Kinds)
 	}
-	if _, err := s.Kind(`tester`); err != nil {
+	if _, err := s.Kind(`tester`, suiteCredential); err != nil {
 		t.Errorf("the kind did not come back into the catalog: %v", err)
 	}
 }
@@ -1021,6 +1206,18 @@ func testStoreForgetCredential(t *testing.T, s Store) {
 		t.Fatalf("failed to read kinds: %v", err)
 	} else if len(kinds) != 1 {
 		t.Errorf("forgetting a credential took the same UUID's kinds under another, it has %v", kindNames(kinds))
+	}
+	// its kinds leave the catalog with it, and the other credential's stay
+	if _, err = s.Kind(`tester`, gone); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the forgotten credential still has tester in the catalog: %v, want ErrNotFound", err)
+	}
+	if _, err = s.Kind(`tester`, suiteCredential); err != nil {
+		t.Errorf("forgetting a credential took another credential's tester out of the catalog: %v", err)
+	}
+	if kinds, err := s.Kinds(); err != nil {
+		t.Fatalf("failed to list kinds: %v", err)
+	} else if len(kinds) != 1 || kinds[0].CredentialID != suiteCredential {
+		t.Errorf("after forgetting a credential the catalog is %+v, want only the other credential's tester", kinds)
 	}
 
 	// nothing filed under it is not an error, the credential may never have been used

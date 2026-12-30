@@ -77,7 +77,7 @@ func WithPoolMembership(fn func(uuid.UUID) ([]string, error)) Option {
 }
 
 // NewAPI builds the server half.  It takes only ProtocolStore: serving ingesters needs
-// four methods, and a caller that is not also serving a management interface should not
+// five methods, and a caller that is not also serving a management interface should not
 // have to implement the rest to get there.
 func NewAPI(store ProtocolStore, lgr *log.Logger, opts ...Option) *API {
 	if lgr == nil {
@@ -339,8 +339,23 @@ func (a *API) listRunners(ctx context.Context, params json.RawMessage) (any, err
 	if err != nil {
 		return nil, err
 	}
-	var set dynamic.RunnerSet
+	// only the runners bound to this session's credential can be its, see
+	// RunnerQuery.Matches, so only those are worth asking the catalog about
+	mine := make([]dynamic.RunnerDefinition, 0, len(all))
 	for _, rd := range all {
+		if rd.CredentialID == key.Credential {
+			mine = append(mine, rd)
+		}
+	}
+	// Whether each is a singleton is what this credential's registrations say now, not
+	// whatever the store handed back with it, see Singleton.  A catalog that cannot be
+	// read fails the poll: guessing "not a singleton" would hand one configuration to
+	// every ingester that can run it.
+	if err = MarkSingletons(a.store, mine); err != nil {
+		return nil, err
+	}
+	var set dynamic.RunnerSet
+	for _, rd := range mine {
 		if q.Matches(rd) {
 			set.Runners = append(set.Runners, rd)
 		}
@@ -452,13 +467,23 @@ func (a *API) Push(rd dynamic.RunnerDefinition) (delivered int, errs []string) {
 	if len(sessions) == 0 {
 		return
 	}
+	// Whether this is a singleton is the catalog's word and not the caller's, the same as
+	// on the poll, see Singleton.  If the catalog cannot be read nobody is sent the
+	// configuration: the ingesters that can run its kind are asked to poll instead, and
+	// the poll decides once the store answers.
+	single, serr := Singleton(a.store, rd)
+	if serr != nil {
+		a.lgr.Error("failed to tell whether a configuration is a singleton, it was not pushed",
+			log.KV("kind", rd.Kind), log.KV("name", rd.Name), log.KVErr(serr))
+	}
+	rd.Singleton = single
 	targets := make([]*rpc.Session, 0, len(sessions))
 	var others []*rpc.Session
 	for _, s := range sessions {
-		switch a.targeted(s, rd) {
-		case pushApply:
+		switch act := a.targeted(s, rd); {
+		case act == pushApply && serr == nil:
 			targets = append(targets, s)
-		case pushRefresh:
+		case act != pushSkip:
 			others = append(others, s)
 		}
 	}
@@ -530,7 +555,8 @@ const (
 )
 
 // targeted decides what a configuration means to one connected ingester, using the kinds
-// that ingester registered and the identity its session authenticated with.
+// that ingester registered and the identity its session authenticated with.  The caller
+// has already set rd.Singleton from the catalog, see Push.
 func (a *API) targeted(s *rpc.Session, rd dynamic.RunnerDefinition) pushAction {
 	// nothing is pushed to a session whose credential has been withdrawn, it is closed
 	if a.sessionCurrent(s) != nil {
@@ -635,6 +661,12 @@ var errSuperseded = errors.New("this session was replaced by a newer one for the
 
 // singletonKinds names the kinds an ingester's own registrations declare singletons,
 // which RunnerQuery.Matches adds to whatever the query already said.
+//
+// This is on top of what the catalog says of each runner, see Singleton, and it only ever
+// narrows.  The catalog answers with the newest registration under the credential, so an
+// ingester whose own build calls a kind a singleton while a newer registration under the
+// same credential does not is still never handed a configuration of it that is not pinned
+// to it alone.
 func singletonKinds(kinds []dynamic.RunnerDefinition) (r []string) {
 	for _, k := range kinds {
 		if k.Singleton {

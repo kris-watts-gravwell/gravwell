@@ -256,13 +256,16 @@ type IngesterKindMetadata struct {
 	Documentation []IngesterKindDocLink
 }
 
-// IngesterKind is a type of configuration that at least one ingester has registered.
-// It is the prototype that a runner is built from.
+// IngesterKind is a type of configuration as the ingesters on one credential registered it.
+// It is the prototype that a runner bound to that credential is built from.
+// Ingesters on another credential that registered the same kind have an IngesterKind of their own.
 type IngesterKind struct {
-	Kind      string
-	Singleton bool
-	Metadata  IngesterKindMetadata
-	Variables []IngesterConfigVariable
+	Kind string
+	// CredentialID is the credential the kind was registered with.
+	CredentialID string
+	Singleton    bool
+	Metadata     IngesterKindMetadata
+	Variables    []IngesterConfigVariable
 }
 
 // IngesterKindListResponse is one page of kinds.

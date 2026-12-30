@@ -33,8 +33,8 @@ const (
 	INGESTER_CREDENTIALS_ID_URL        = `/api/ingester-credentials/%s`
 	INGESTER_CREDENTIALS_ID_REGEN_URL  = `/api/ingester-credentials/%s/regenerate`
 	INGESTER_CREDENTIALS_ID_REVOKE_URL = `/api/ingester-credentials/%s/revoke`
-	LIST_INGESTER_KINDS_URL            = `/api/list/ingester-kinds`
-	INGESTER_KINDS_ID_URL              = `/api/ingester-kinds/%s`
+	LIST_INGESTER_CREDENTIAL_KINDS_URL = `/api/list/ingester-credential-kinds`
+	INGESTER_CREDENTIALS_ID_KIND_URL   = `/api/ingester-credentials/%s/kinds/%s`
 	LIST_INGESTER_POOLS_URL            = `/api/list/ingester-pools`
 	LIST_INGESTER_CLASSES_URL          = `/api/list/ingester-classes`
 	INGESTER_RUNNERS_URL               = `/api/ingester-runners`
@@ -200,17 +200,21 @@ func (c *Client) DeleteIngesterCredential(id string) error {
 
 //#region kinds
 
-// ListIngesterKinds lists the kinds that ingesters have registered: the catalog of what can be configured.
-func (c *Client) ListIngesterKinds(opts types.QueryOptions) (types.IngesterKindListResponse, error) {
-	return c.post[types.QueryOptions, types.IngesterKindListResponse](LIST_INGESTER_KINDS_URL, &opts)
+// ListIngesterCredentialKinds lists the kinds that ingesters have registered: the catalog of what can be configured.
+// A kind belongs to the credential its ingesters registered it with, so a kind that ingesters on two credentials
+// have registered is listed twice, once for each. Filter on CredentialID for one credential's kinds.
+func (c *Client) ListIngesterCredentialKinds(opts types.QueryOptions) (types.IngesterKindListResponse, error) {
+	return c.post[types.QueryOptions, types.IngesterKindListResponse](LIST_INGESTER_CREDENTIAL_KINDS_URL, &opts)
 }
 
-// GetIngesterKind returns one kind's prototype, which lists the variables a runner of that kind can set.
-func (c *Client) GetIngesterKind(kind string) (ik types.IngesterKind, err error) {
-	u, err := idURL(INGESTER_KINDS_ID_URL, kind)
-	if err != nil {
-		return ik, err
+// GetIngesterKind returns a kind's prototype as the ingesters on one credential registered it.
+// The prototype lists the variables that a runner of that kind, bound to that credential, can set.
+// A kind that only ingesters on other credentials have registered is not found.
+func (c *Client) GetIngesterKind(credentialID, kind string) (ik types.IngesterKind, err error) {
+	if credentialID == "" || kind == "" {
+		return ik, ErrEmptyID
 	}
+	u := fmt.Sprintf(INGESTER_CREDENTIALS_ID_KIND_URL, url.PathEscape(credentialID), url.PathEscape(kind))
 	return c.get[types.IngesterKind](u)
 }
 

@@ -265,16 +265,27 @@ func TestUISaveRequiresACredential(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// the form asks for one, and offers what exists
-	_, body := h.get(t, `/ui/new?kind=testplugin`)
-	if !strings.Contains(body, `<select name="credential" required>`) {
-		t.Errorf("the runner form does not require a credential:\n%s", body)
+	// a new runner's form is for one credential, the one its kind was picked under, and
+	// carries it: there is no form without one, and none for one that does not exist
+	_, body := h.get(t, h.newForm(`testplugin`))
+	if !strings.Contains(body, `<input type="hidden" name="credential" value="`+h.cred.ID.String()+`">`) {
+		t.Errorf("the runner form does not carry the credential it was drawn for:\n%s", body)
 	}
-	if !strings.Contains(body, `<option value="`+h.cred.ID.String()+`">default</option>`) {
-		t.Errorf("the runner form does not offer the credential that exists:\n%s", body)
+	if !strings.Contains(body, `<span class="fixed">default</span>`) {
+		t.Errorf("the runner form does not say which credential it is for:\n%s", body)
 	}
 	if strings.Contains(body, gone.ID.String()) {
 		t.Error("the runner form offers a deleted credential")
+	}
+	for name, pth := range map[string]string{
+		`no credential`:                  `/ui/new?kind=testplugin`,
+		`a credential that is not an ID`: `/ui/new?kind=testplugin&credential=default`,
+		`a deleted credential`:           h.newFormFor(`testplugin`, gone.ID),
+		`a credential nobody created`:    h.newFormFor(`testplugin`, uuid.New()),
+	} {
+		if _, body = h.get(t, pth); !strings.Contains(body, `class="note bad"`) || !strings.Contains(body, `credential`) || strings.Contains(body, `<form`) {
+			t.Errorf("%s: a runner form was drawn:\n%s", name, body)
+		}
 	}
 
 	id := uuid.New()
@@ -667,9 +678,13 @@ func TestCredentialsPanel(t *testing.T) {
 	if row = credRow(t, panel, standing.ID); !strings.Contains(row, revokedChip) {
 		t.Errorf("a credential revoked since the panel was drawn is not shown as revoked:\n%s", row)
 	}
-	// and the runner form warns about it too
-	h.register(t, proto(t))
-	if _, form := h.get(t, `/ui/new?kind=testplugin`); !strings.Contains(form, `>standing (revoked)</option>`) {
+	// and the runner form warns about it too.  A revoked credential keeps its
+	// registrations, so its kinds are still offered and a form can still be drawn for it.
+	if err := h.store.ReplaceKinds(server.IngesterKey{UUID: uuid.New(), Credential: standing.ID}, `edge`,
+		[]dynamic.RunnerDefinition{proto(t)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, form := h.get(t, h.newFormFor(`testplugin`, standing.ID)); !strings.Contains(form, `<span class="fixed">standing (revoked)</span>`) {
 		t.Errorf("the runner form does not mark a revoked credential:\n%s", form)
 	}
 }
@@ -725,8 +740,23 @@ func TestCredentialNamesAreEscaped(t *testing.T) {
 
 	_, panel := h.get(t, `/ui/credentials`)
 	shown(`the credentials panel`, panel)
-	_, form := h.get(t, `/ui/new?kind=testplugin`)
+	// its ingesters register a kind, so the name is drawn in the kinds panel, on a new
+	// runner's form and in the picker of an existing runner's
+	h.registerAs(t, cred, proto(t))
+	_, kinds := h.get(t, `/ui/kinds`)
+	shown(`the kinds panel`, kinds)
+	_, form := h.get(t, h.newFormFor(`testplugin`, rec.ID))
 	shown(`the runner form`, form)
+	saved := url.Values{`kind`: {`testplugin`}, `uuid`: {uuid.New().String()}, `name`: {`prod`}, `credential`: {rec.ID.String()}}
+	if _, form, _ = h.post(t, `/ui/save`, saved); !strings.Contains(form, `Saved`) {
+		t.Fatalf("a runner on the credential was not saved:\n%s", form)
+	}
+	shown(`the saved runner's form`, form)
+	// and in the refusal that names it, for a kind its ingesters never registered
+	saved.Set(`kind`, `nonesuch`)
+	saved.Set(`uuid`, uuid.New().String())
+	_, form, _ = h.post(t, `/ui/save`, saved)
+	shown(`the refusal of an unregistered kind`, form)
 	// the fleet list names the credential an ingester connected with
 	sp := h.spyOn(t, cred, uuid.New(), `edge`)
 	_, fleet := h.get(t, `/ui/ingesters`)

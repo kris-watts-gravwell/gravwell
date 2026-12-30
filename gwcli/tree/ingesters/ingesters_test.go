@@ -238,23 +238,56 @@ func TestListPoolsAndClasses(t *testing.T) {
 
 func TestKinds(t *testing.T) {
 	f := newFake(t)
-	kind := `{"Kind":"Okta","Singleton":true,"Metadata":{"Description":` + jsonOf("Collects the Okta system log."+esc) + `,
+	kind := `{"Kind":"Okta","CredentialID":"` + credA + `","Singleton":true,"Metadata":{"Description":` + jsonOf("Collects the Okta system log."+esc) + `,
 		"Documentation":[{"Name":"Hosted ingesters","Link":"https://docs.gravwell.io/ingesters/hosted.html"}],"Icon":"<svg/>","Version":"1.2.0"},
 		"Variables":[
 		{"Name":"Domain","Type":"string","Description":` + jsonOf("The Okta domain."+esc) + `,"Enum":[],"Metadata":{},"Required":true,"RequiredNow":true,"RequiredWhen":null,"Value":""},
 		{"Name":"Token","Type":"secret","Description":"","Enum":[],"Metadata":{},"Required":false,"RequiredNow":false,"RequiredWhen":{"Field":"Auth","Values":["token",""]},"Set":false},
 		{"Name":"Auth","Type":"string","Description":"","Enum":["token","oauth"],"Metadata":{},"Required":false,"RequiredNow":false,"RequiredWhen":null,"Value":""}]}`
-	f.on("POST /api/list/ingester-kinds", list(kind))
-	f.on("GET /api/ingester-kinds/Okta", kind)
+	// the same kind as ingesters on the other credential registered it: not a singleton, and one variable
+	theirs := `{"Kind":"Okta","CredentialID":"` + credB + `","Singleton":false,"Metadata":{"Description":"","Documentation":[],"Icon":"","Version":"0.9.0"},
+		"Variables":[{"Name":"Tenant","Type":"string","Description":"","Enum":[],"Metadata":{},"Required":false,"RequiredNow":false,"RequiredWhen":null,"Value":""}]}`
+	f.on("POST /api/list/ingester-credential-kinds", list(kind, theirs))
+	f.on("GET /api/ingester-credentials/"+credA+"/kinds/Okta", kind)
+	f.on("GET /api/ingester-credentials/"+credB+"/kinds/Okta", theirs)
+	f.on("GET /api/ingester-credentials/"+credB+"/kinds/Tenable", strings.Replace(theirs, "Okta", "Tenable", 1))
 
+	// a kind is listed once for each credential, each row saying whose it is
 	out := mustRun(t, listKinds(), "--csv", "--all-columns")
-	for _, want := range []string{"Okta", "1.2.0", "Domain", "Collects the Okta system log."} {
+	for _, want := range []string{"Okta", "1.2.0", "Domain", "Collects the Okta system log.", "edge-hosts", credA, "branch", credB, "0.9.0"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the list lacks %q:\n%s", want, out)
 		}
 	}
-	pretty := mustRun(t, getKinds(), "Okta")
-	for _, want := range []string{"Domain", "required", `required when Auth is "token" or ""`, "one of: token, oauth", "docs.gravwell.io"} {
+	if got := f.calls(http.MethodPost); len(got) == 0 || strings.Contains(strings.Join(got, "\n"), "CredentialID") {
+		t.Errorf("a list of every kind was filtered: %v", got)
+	}
+	// --credential asks the server for one credential's kinds, by the ID its name resolves to
+	f.seen = nil
+	mustRun(t, listKinds(), "--csv", "--credential", "edge-hosts")
+	filter := `"Filters":[{"Key":"CredentialID","Operation":"=","Values":["` + credA + `"]}]`
+	var filtered bool
+	for _, c := range f.calls(http.MethodPost) {
+		if strings.HasPrefix(c, "POST /api/list/ingester-credential-kinds ") {
+			filtered = strings.Contains(c, filter)
+		}
+	}
+	if !filtered {
+		t.Errorf("--credential did not filter the listing: %v", f.calls(http.MethodPost))
+	}
+	if msg := mustFail(t, listKinds(), "--csv", "--credential", "nope"); !strings.Contains(msg, "not a known ingester credential") {
+		t.Errorf("an unknown credential: %s", msg)
+	}
+
+	// a kind is read as one credential's ingesters registered it, so the credential has to be given
+	if msg := mustFail(t, getKinds(), "Okta"); !strings.Contains(msg, "--credential is required") {
+		t.Errorf("a kind was read without a credential: %s", msg)
+	}
+	if got := mustRun(t, getKinds(), "--csv", "--credential", "branch", "Okta"); !strings.Contains(got, "Tenant") || strings.Contains(got, "Domain") {
+		t.Errorf("the other credential's Okta is not its own registration:\n%s", got)
+	}
+	pretty := mustRun(t, getKinds(), "--credential", "edge-hosts", "Okta")
+	for _, want := range []string{"Domain", "required", `required when Auth is "token" or ""`, "one of: token, oauth", "docs.gravwell.io", "edge-hosts", credA} {
 		if !strings.Contains(pretty, want) {
 			t.Errorf("the pretty view lacks %q:\n%s", want, pretty)
 		}
@@ -263,14 +296,24 @@ func TestKinds(t *testing.T) {
 	if strings.Contains(pretty, "<svg") {
 		t.Errorf("the icon was printed:\n%s", pretty)
 	}
-	for name, o := range map[string]string{"list": out, "pretty": pretty, "csv": mustRun(t, getKinds(), "--csv", "--all-columns", "Okta")} {
+	for name, o := range map[string]string{"list": out, "pretty": pretty, "csv": mustRun(t, getKinds(), "--csv", "--all-columns", "--credential", credA, "Okta")} {
 		if strings.ContainsAny(o, "\x1b\x07") {
 			t.Errorf("%s: a plugin author's text reached the terminal with its escape sequences: %q", name, o)
 		}
 	}
 
-	if msg := mustFail(t, getKinds(), "Nope"); !strings.Contains(msg, "not a known ingester kind") {
+	if msg := mustFail(t, getKinds(), "--credential", "edge-hosts", "Nope"); !strings.Contains(msg, "not a known ingester kind") {
 		t.Errorf("an unknown kind: %s", msg)
+	}
+	// a kind only the other credential's ingesters registered is unknown here, and the refusal says where it looked
+	msg := mustFail(t, getKinds(), "--credential", "edge-hosts", "Tenable")
+	for _, want := range []string{`"Tenable" is not a known ingester kind for credential edge-hosts`, "kinds list --credential"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("a kind registered with another credential only: the refusal lacks %q: %s", want, msg)
+		}
+	}
+	if mustRun(t, getKinds(), "--csv", "--credential", "branch", "Tenable") == "" {
+		t.Error("the credential that registered the kind could not read it")
 	}
 }
 

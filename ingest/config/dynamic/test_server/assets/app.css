@@ -219,6 +219,8 @@ input[type=text]:focus, input[type=number]:focus, textarea:focus, select:focus {
 	font-size: .72rem; font-weight: 500; color: var(--muted);
 }
 .sub.docs { display: flex; gap: .6rem; }
+/* a new runner's credential: chosen with its kind, so shown rather than offered */
+label .fixed { font-weight: 600; }
 .sub.docs a, .kindhead .docs a { color: var(--accent); text-decoration: none; }
 .sub.docs a:hover, .kindhead .docs a:hover { text-decoration: underline; }
 .kindhead {

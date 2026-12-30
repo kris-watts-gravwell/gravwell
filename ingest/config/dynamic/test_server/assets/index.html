@@ -48,12 +48,16 @@
 <p class="empty">No ingester has registered a kind yet.</p>
 {{- else -}}
 {{- range . }}
-<button class="row" hx-get="/ui/new?kind={{.Kind | urlquery}}" hx-target="#detail">
+{{- /* one row for each kind under each credential that registered it.  The credential
+       rides in the link because it decides what the form is: a runner is described by its
+       own credential's registration of the kind and by no other. */ -}}
+<button class="row" hx-get="/ui/new?kind={{.Kind | urlquery}}&amp;credential={{.Credential}}" hx-target="#detail">
 	<span class="nm">
 		{{- if .HasIcon }}{{.Icon}}{{ end -}}
 		{{.Kind}}
 		{{- if .Version }} <span class="ver">v{{.Version}}</span>{{ end -}}
 	</span>
+	<span class="sub owner">registered with {{if .Owner}}{{.Owner}}{{else}}a deleted credential{{end}}</span>
 	{{- if .Description }}
 	<span class="sub desc">{{.Description}}</span>
 	{{- end }}
@@ -115,7 +119,7 @@
 		<span class="lbl">Identity</span>
 		<span class="hint mono">{{.UUID}}</span>
 		<span class="hint">Kind: {{if .Kind}}<span class="mono">{{.Kind}}</span>
-			{{- if not .Known}} <span class="bad">— no ingester has registered this kind</span>{{end}}
+			{{- if not .Known}} <span class="bad">— the credential it was reported on has no registration of this kind</span>{{end}}
 			{{- else}}<span class="muted">not reported</span>{{end}}</span>
 	</div>
 	<div class="assign">
@@ -218,17 +222,28 @@
 			<span class="lbl">Credential <span class="req">*</span></span>
 			<span class="hint">Only ingesters that connected with this credential are handed the
 				runner. The assignment below narrows which of those receive it.</span>
-			{{- if .Credentials }}
+			{{- if .Existing }}
+			<span class="hint">The settings below are {{.Kind}} as this credential's ingesters
+				registered it. Only credentials that have registered {{.Kind}} are offered, and
+				moving the runner to another checks it against that credential's
+				registration.</span>
 			<select name="credential" required>
-				<option value="">choose a credential</option>
 				{{- range .Credentials }}
 				<option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.Name}}{{if .Revoked}} (revoked){{end}}</option>
 				{{- end }}
 			</select>
 			{{- else }}
-			<span class="empty">No credential exists yet. Create one under Ingester credentials first.</span>
+			{{- /* a new runner's credential was chosen with its kind, it is what the fields
+			       below were drawn from */ -}}
+			<input type="hidden" name="credential" value="{{.Credential.ID}}">
+			<span class="fixed">{{.Credential.Name}}{{if .Credential.Revoked}} (revoked){{end}}</span>
 			{{- end }}
 		</label>
+		{{- if .Unregistered }}
+		<div class="note bad">No ingester on this runner's credential has {{.Kind}} registered
+			right now, so the settings below are the ones it was saved with and it is being
+			delivered to nobody.</div>
+		{{- end }}
 		<div class="assign">
 			<span class="lbl">Assignment</span>
 			{{- if .Singleton }}
@@ -243,17 +258,17 @@
 			<div class="two">
 				<label>
 					<span class="lbl">Ingesters</span>
-					<span class="hint">Only those that have registered {{.Kind}} are listed.</span>
+					<span class="hint">Only those that have registered {{.Kind}} with this runner's credential are listed.</span>
 					{{- if .Targets }}
 					<select name="assign.uuid" multiple size="5">
 						{{- range .Targets }}
 						<option value="{{.UUID}}"{{if .Selected}} selected{{end}}>
-							{{.UUID}}{{if .Class}} &middot; {{.Class}}{{end}}{{if not .Known}} (has not registered this kind){{end}}
+							{{.UUID}}{{if .Class}} &middot; {{.Class}}{{end}}{{if not .Known}} (has not registered this kind with this credential){{end}}
 						</option>
 						{{- end }}
 					</select>
 					{{- else }}
-					<span class="empty">No ingester has registered {{.Kind}} yet.</span>
+					<span class="empty">No ingester has registered {{.Kind}} with this credential yet.</span>
 					{{- end }}
 				</label>
 				<label>

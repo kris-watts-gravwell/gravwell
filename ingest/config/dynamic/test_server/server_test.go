@@ -264,6 +264,12 @@ func (h *harness) save(t *testing.T, form url.Values) (int, string, http.Header)
 	return h.post(t, `/ui/save`, form)
 }
 
+// newForm is where the page asks for an empty form: a kind, as the harness's credential
+// registered it.
+func (h *harness) newForm(kind string) string {
+	return `/ui/new?kind=` + url.QueryEscape(kind) + `&credential=` + h.cred.ID.String()
+}
+
 // proto is the registration an ingester would send for pluginConfig.
 func proto(t *testing.T) dynamic.RunnerDefinition {
 	t.Helper()
@@ -399,7 +405,7 @@ func TestUIFlow(t *testing.T) {
 	}
 
 	// the form for a new runner draws a control for every variable
-	code, body = h.get(t, `/ui/new?kind=testplugin`)
+	code, body = h.get(t, h.newForm(`testplugin`))
 	if code != http.StatusOK {
 		t.Fatalf("GET /ui/new = %d", code)
 	}
@@ -553,7 +559,7 @@ func TestUIPushesToIngester(t *testing.T) {
 		t.Errorf("status = %s", body)
 	}
 
-	_, body := h.get(t, `/ui/new?kind=testplugin`)
+	_, body := h.get(t, h.newForm(`testplugin`))
 	id := formValue(t, body, `uuid`)
 
 	form := url.Values{}
@@ -591,7 +597,7 @@ func TestUIRejectsBadInput(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	_, body := h.get(t, `/ui/new?kind=testplugin`)
+	_, body := h.get(t, h.newForm(`testplugin`))
 	id := formValue(t, body, `uuid`)
 
 	base := func() url.Values {
@@ -608,7 +614,7 @@ func TestUIRejectsBadInput(t *testing.T) {
 		want string
 	}{
 		{`no name`, func() url.Values { f := base(); f.Set(`name`, ``); return f }(), `name`},
-		{`unknown kind`, func() url.Values { f := base(); f.Set(`kind`, `nope`); return f }(), `not found`},
+		{`unknown kind`, func() url.Values { f := base(); f.Set(`kind`, `nope`); return f }(), `no ingester has registered the kind`},
 		{`bad uuid`, func() url.Values { f := base(); f.Set(`uuid`, `not-a-uuid`); return f }(), `invalid`},
 		{`int that is not a number`, func() url.Values { f := base(); f.Set(`var.Page-Size`, `many`); return f }(), `Page-Size`},
 		{`float that is not a number`, func() url.Values { f := base(); f.Set(`var.Rate`, `fast`); return f }(), `Rate`},
@@ -744,7 +750,7 @@ func TestAssignmentUI(t *testing.T) {
 	reg(other, otherProto)
 
 	// the picker offers only the ingesters that registered this kind
-	_, body := h.get(t, `/ui/new?kind=testplugin`)
+	_, body := h.get(t, h.newForm(`testplugin`))
 	if !strings.Contains(body, edge.ID().String()) || !strings.Contains(body, core.ID().String()) {
 		t.Errorf("the picker is missing an ingester that registered the kind:\n%s", body)
 	}
@@ -1027,7 +1033,7 @@ func TestPushRespectsAssignment(t *testing.T) {
 
 	save := func(name string, assign url.Values) {
 		t.Helper()
-		_, body := h.get(t, `/ui/new?kind=testplugin`)
+		_, body := h.get(t, h.newForm(`testplugin`))
 		form := url.Values{}
 		form.Set(`kind`, `testplugin`)
 		form.Set(`uuid`, formValue(t, body, `uuid`))
@@ -1069,7 +1075,7 @@ func TestSecretsInTheUI(t *testing.T) {
 	}
 
 	// the registration types it as a secret rather than a string
-	stored, err := h.store.Kind(`testplugin`)
+	stored, err := h.store.Kind(`testplugin`, h.cred.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1087,7 +1093,7 @@ func TestSecretsInTheUI(t *testing.T) {
 	}
 
 	// a new form draws a masked input, not a text one
-	_, body := h.get(t, `/ui/new?kind=testplugin`)
+	_, body := h.get(t, h.newForm(`testplugin`))
 	if !strings.Contains(body, `type="password" name="var.Token"`) {
 		t.Errorf("the secret is not a password input:\n%s", body)
 	}
@@ -1193,7 +1199,7 @@ func TestListControl(t *testing.T) {
 	}
 
 	// a fresh form draws one empty row so there is somewhere to type, and no textarea
-	_, body := h.get(t, `/ui/new?kind=testplugin`)
+	_, body := h.get(t, h.newForm(`testplugin`))
 	if strings.Contains(body, `<textarea`) {
 		t.Error(`a []string should not be a textarea any more`)
 	}
@@ -1320,7 +1326,7 @@ func TestRequiredInTheUI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, body := h.get(t, `/ui/new?kind=reqplugin`)
+	_, body := h.get(t, h.newForm(`reqplugin`))
 	// a required plain member gets the browser's own enforcement and the marker
 	if !strings.Contains(body, `name="var.Tag-Name" value="" required`) {
 		t.Errorf("a required member is not marked required:\n%s", body)
@@ -1419,7 +1425,7 @@ func TestFormOffersEnumsAsPickers(t *testing.T) {
 	if err = h.store.ReplaceKinds(h.key(uuid.New()), `edge`, []dynamic.RunnerDefinition{proto}); err != nil {
 		t.Fatal(err)
 	}
-	code, body := h.get(t, `/ui/new?kind=Choice`)
+	code, body := h.get(t, h.newForm(`Choice`))
 	if code != http.StatusOK {
 		t.Fatalf("GET /ui/new = %d", code)
 	}
@@ -1588,7 +1594,7 @@ func TestFormAlwaysOffersABlankChoice(t *testing.T) {
 	if err = h.store.ReplaceKinds(h.key(uuid.New()), `edge`, []dynamic.RunnerDefinition{proto}); err != nil {
 		t.Fatal(err)
 	}
-	_, body := h.get(t, `/ui/new?kind=Choice`)
+	_, body := h.get(t, h.newForm(`Choice`))
 	sel := body[strings.Index(body, `<select name="var.Credentials-Type"`):]
 	sel = sel[:strings.Index(sel, `</select>`)]
 	if !strings.Contains(sel, `<option value="" selected>`) {
@@ -1685,7 +1691,7 @@ func TestSingletonMustBePinnedToOneIngester(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	code, body := h.get(t, `/ui/new?kind=testplugin`)
+	code, body := h.get(t, h.newForm(`testplugin`))
 	if code != http.StatusOK {
 		t.Fatalf("GET /ui/new = %d", code)
 	}

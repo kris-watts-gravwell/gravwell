@@ -72,6 +72,7 @@ require (
 	github.com/spf13/pflag v1.0.9
 	github.com/stretchr/testify v1.12.1
 	github.com/tealeg/xlsx v1.0.5
+	github.com/tetratelabs/wazero v1.12.0
 	github.com/turnage/graw v0.0.0-20191104042329-405cc3092119
 	github.com/xdg-go/scram v1.1.2
 	go.etcd.io/bbolt v1.4.3

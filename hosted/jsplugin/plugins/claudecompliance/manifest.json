@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "ClaudeCompliance",
+  "id": "claudecompliance.ingesters.gravwell.io",
+  "version": "1.0.0",
+  "description": "Polls the Claude Compliance API for an organisation's activity events and its directory, chat, project, artifact and session records.",
+  "singleton": true,
+  "sha256": "fcc42201bedcd8da0438a3811c6b6538976548b93456083242ff4518162c6c37",
+  "streams": [
+    "activities",
+    "organizations", "organization-users", "organization-roles", "organization-role", "role-permissions", "organization-settings",
+    "groups", "group", "group-members",
+    "chats", "chat-messages", "file-metadata", "generated-file-metadata",
+    "projects", "project", "project-attachments", "project-collaborators", "project-document", "project-document-metadata",
+    "artifact-metadata",
+    "local-sessions", "local-session", "local-session-messages", "remote-sessions", "remote-session-messages"
+  ],
+  "streamTags": {
+    "organizations": "directory", "organization-users": "directory", "organization-roles": "directory", "organization-role": "directory", "role-permissions": "directory", "organization-settings": "directory", "groups": "directory", "group": "directory", "group-members": "directory",
+    "chats": "conversations", "chat-messages": "conversations", "file-metadata": "conversations", "generated-file-metadata": "conversations",
+    "project": "projects", "project-attachments": "projects", "project-collaborators": "projects", "project-document": "projects", "project-document-metadata": "projects",
+    "artifact-metadata": "artifacts",
+    "local-sessions": "sessions", "local-session": "sessions", "local-session-messages": "sessions", "remote-sessions": "sessions", "remote-session-messages": "sessions"
+  },
+  "streamsFrom": "Dataset",
+  "defaultTagPrefix": "claude-compliance",
+  "defaultUUID": "2cf854dc-85fa-4c25-932d-09dcf8fd012d",
+  "defaultIntervalSeconds": 300,
+  "config": [
+    {"name": "Api-Key", "type": "secret", "required": true, "description": "A Compliance API key of the Claude organisation."},
+    {"name": "Dataset", "type": "[]string", "required": true, "description": "Which datasets to collect. They are written to six tags, claude-compliance-activities, -directory, -conversations, -projects, -artifacts and -sessions, and each entry names its dataset in the _source value. A dataset whose path needs an ID takes it from Parameter or, when its parent dataset is selected too (organizations for organization-users and organization-roles, organization-roles for role-permissions, groups for group-members, chats for chat-messages, projects for project-attachments and project-collaborators, local-sessions and remote-sessions for their messages), is collected for every record the parent lists.", "enum": [
+      "activities",
+      "organizations", "organization-users", "organization-roles", "organization-role", "role-permissions", "organization-settings",
+      "groups", "group", "group-members",
+      "chats", "chat-messages", "file-metadata", "generated-file-metadata",
+      "projects", "project", "project-attachments", "project-collaborators", "project-document", "project-document-metadata",
+      "artifact-metadata",
+      "local-sessions", "local-session", "local-session-messages", "remote-sessions", "remote-session-messages"
+    ]},
+    {"name": "Parameter", "type": "[]string", "description": "An ID for a dataset's path, as name:id, such as organization_id:..., role_id:..., group_id:..., chat_id:..., file_id:..., project_id:..., document_id:..., artifact_version_id:... or session_id:..."},
+    {"name": "Base-URL", "type": "string", "default": "https://api.anthropic.com", "description": "The origin of the Compliance API."},
+    {"name": "Lookback", "type": "int", "default": 24, "min": 1, "max": 87600, "description": "Hours of history to fetch on the first run of a dataset that is read by time."},
+    {"name": "Overlap-Seconds", "type": "int", "default": 300, "min": 1, "max": 86400, "description": "How far each time window reaches back into the one before it, so that a record indexed late is not missed."},
+    {"name": "Page-Size", "type": "int", "default": 100, "min": 1, "max": 5000, "description": "The most records asked for in one request, lowered to what each endpoint serves."},
+    {"name": "Requests-Per-Minute", "type": "int", "default": 60, "min": 1, "max": 6000, "description": "The most requests sent to the API in a minute, by all datasets of this instance together."},
+    {"name": "Request-Interval", "type": "int", "default": 300, "min": 60, "max": 86400, "description": "Seconds between passes over the selected datasets."},
+    {"name": "Max-Retries", "type": "int", "default": 4, "min": 0, "max": 10, "description": "How often a request that was rate limited, got a server error or failed in transit is tried again."},
+    {"name": "Max-Children", "type": "int", "default": 100, "min": 1, "max": 1000, "description": "The most discovered children of one dataset read in a single poll."},
+    {"name": "Max-Pending", "type": "int", "default": 10000, "min": 1, "max": 100000, "description": "The most discovered children of one dataset remembered at a time."}
+  ],
+  "http": {"allowedHosts": ["{host:Base-URL}"], "timeoutSeconds": 90},
+  "limits": {"memoryMB": 128},
+  "docs": [
+    {"name": "Compliance API", "link": "https://platform.claude.com/docs/en/manage-claude/compliance-api"},
+    {"name": "Compliance API access", "link": "https://platform.claude.com/docs/en/manage-claude/compliance-api-access"},
+    {"name": "Activity feed", "link": "https://platform.claude.com/docs/en/manage-claude/compliance-activity-feed"},
+    {"name": "Sessions", "link": "https://platform.claude.com/docs/en/manage-claude/compliance-sessions"}
+  ]
+}

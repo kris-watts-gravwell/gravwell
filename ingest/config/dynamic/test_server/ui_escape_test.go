@@ -30,6 +30,22 @@ func (h *harness) register(t *testing.T, kinds ...dynamic.RunnerDefinition) {
 	}
 }
 
+// registerAs is register for an ingester holding a credential other than the harness's.
+func (h *harness) registerAs(t *testing.T, cred testCred, kinds ...dynamic.RunnerDefinition) {
+	t.Helper()
+	s := h.dialWith(t, cred, uuid.New(), `test`, nil)
+	ctx, cf := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cf()
+	if err := s.Call(ctx, dynamic.MethodRegisterKinds, dynamic.RegisterKindsRequest{Kinds: kinds}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newFormFor is newForm for a credential other than the harness's.
+func (h *harness) newFormFor(kind string, credential uuid.UUID) string {
+	return `/ui/new?kind=` + url.QueryEscape(kind) + `&credential=` + credential.String()
+}
+
 // plant files a registration in the store exactly as given, past the checks a real
 // registration goes through, the way a store written before those checks existed, or by a
 // backend that does not apply them, could be holding one.
@@ -65,7 +81,7 @@ func TestUIEscapesNamesInHtmxAttributes(t *testing.T) {
 		t.Errorf("the kind was not query escaped in the menu:\n%s", body)
 	}
 
-	_, body = h.get(t, `/ui/new?kind=`+url.QueryEscape(`simple&x`))
+	_, body = h.get(t, h.newForm(`simple&x`))
 	if !strings.Contains(body, `id="list-x_23_y"`) || !strings.Contains(body, `hx-target="#list-x_23_y"`) {
 		t.Errorf("the list member's id and target are not selector safe:\n%s", body)
 	}
@@ -160,7 +176,7 @@ func TestOneCredentialCannotSetAnotherCredentialsDefaults(t *testing.T) {
 	}
 
 	// the newest registration is the hostile one, and it is the one the catalog serves
-	rd, err := h.store.Kind(`testplugin`)
+	rd, err := h.store.Kind(`testplugin`, h.cred.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +185,7 @@ func TestOneCredentialCannotSetAnotherCredentialsDefaults(t *testing.T) {
 			t.Errorf("the catalog holds %s with value %v and metadata %v from a registration", v.Name, v.Value, v.Metadata)
 		}
 	}
-	_, body := h.get(t, `/ui/new?kind=testplugin`)
+	_, body := h.get(t, h.newForm(`testplugin`))
 	if strings.Contains(body, `evil.example`) {
 		t.Fatalf("the form for a new runner carries a value another credential registered:\n%s", body)
 	}

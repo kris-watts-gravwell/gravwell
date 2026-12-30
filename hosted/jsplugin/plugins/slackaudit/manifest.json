@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "kind": "SlackAudit",
+  "id": "slackaudit.ingesters.gravwell.io",
+  "version": "1.0.0",
+  "description": "Polls the Slack Enterprise Grid Audit Logs API and writes each audit event as one JSON entry.",
+  "singleton": true,
+  "sha256": "27eb25b54e2962df20c1a18de00ccf5eb4bf3dbb21f496a044c7c770fc47c71b",
+  "streams": ["audit"],
+  "defaultTagPrefix": "slack",
+  "defaultUUID": "f81fc9dc-cb0d-43e8-b036-e67a73e286b5",
+  "defaultIntervalSeconds": 300,
+  "config": [
+    {"name": "Base-URL", "type": "string", "default": "https://api.slack.com", "description": "Where the Audit Logs API is served: a scheme and a host, with no path."},
+    {"name": "Api-Token", "type": "secret", "required": true, "description": "An organization level user token (xoxp-...) with the auditlogs:read scope."},
+    {"name": "Lookback", "type": "int", "default": 168, "min": 0, "max": 87600, "description": "Hours of history to fetch on the first run. Slack answers invalid_range to a start from before audit logs were enabled for the organization."},
+    {"name": "Requests-Per-Minute", "type": "int", "default": 30, "min": 1, "max": 10000, "description": "The most requests sent to Slack in a minute."},
+    {"name": "Request-Interval", "type": "int", "default": 300, "min": 60, "max": 86400, "description": "Seconds between polls once everything pending has been fetched."}
+  ],
+  "http": {"allowedHosts": ["{host:Base-URL}"], "timeoutSeconds": 30, "maxResponseBytes": 8388608},
+  "limits": {"memoryMB": 128},
+  "docs": [
+    {"name": "Slack Audit Logs API", "link": "https://docs.slack.dev/admins/audit-logs-api/"},
+    {"name": "Audit Logs API actions", "link": "https://docs.slack.dev/reference/audit-logs-api/methods-actions-reference/"}
+  ]
+}

@@ -57,13 +57,14 @@ func TestKindMetadataReachesTheServer(t *testing.T) {
 		t.Errorf("documentation did not survive: %+v", md.Documentation)
 	}
 
-	// and reachable by kind, which is how a runner that carries no metadata gets an icon
-	byKind, err := h.store.KindMetadata()
+	// and reachable by kind and credential, which is how a runner that carries no
+	// metadata gets an icon
+	entry, err := h.store.Kind(testerKind, h.cred.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if byKind[testerKind] == nil || byKind[testerKind].Icon != tester.Icon {
-		t.Error(`KindMetadata did not hand back the icon`)
+	if entry.Metadata == nil || entry.Metadata.Icon != tester.Icon {
+		t.Error(`the catalog did not hand back the icon`)
 	}
 
 	// the menu draws it: sanitized markup, the version, and the docs link
@@ -172,12 +173,12 @@ func TestKindWithoutMetadataStillDraws(t *testing.T) {
 	if kinds[0].Metadata != nil {
 		t.Errorf("a plugin that describes nothing should carry no metadata: %+v", kinds[0].Metadata)
 	}
-	byKind, err := h.store.KindMetadata()
+	entry, err := h.store.Kind(`testplugin`, h.cred.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := byKind[`testplugin`]; ok {
-		t.Error(`a plugin with no metadata should be absent from the map, not present and empty`)
+	if entry.Metadata != nil {
+		t.Error(`a plugin with no metadata should have none in the catalog, not some that is empty`)
 	}
 	// the menu still lists it, by name, with no icon and no version
 	_, body := h.get(t, `/ui/kinds`)

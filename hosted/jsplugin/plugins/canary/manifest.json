@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "kind": "ThinkstCanary",
+  "id": "thinkst.ingesters.gravwell.io",
+  "version": "1.0.0",
+  "description": "Polls a Thinkst Canary console for incidents and audit trail events.",
+  "singleton": true,
+  "sha256": "42ba163cb940975682f677899a6f4c2d405298c229f42a32954ecf4e2af0fdbb",
+  "streams": ["incident", "audit"],
+  "streamsFrom": "Api",
+  "defaultTagPrefix": "thinkst",
+  "defaultUUID": "c5a51d2e-0342-4b46-89da-676192ed5699",
+  "defaultIntervalSeconds": 60,
+  "config": [
+    {"name": "Domain", "type": "string", "required": true, "description": "The console's domain, such as example.canary.tools."},
+    {"name": "Token", "type": "secret", "required": true, "description": "The console's API auth token."},
+    {"name": "Api", "type": "[]string", "required": true, "enum": ["incident", "audit"], "description": "Which APIs to poll."},
+    {"name": "Lookback", "type": "int", "default": 24, "min": 0, "description": "Hours of audit trail history to fetch on the first run."},
+    {"name": "Requests-Per-Minute", "type": "int", "default": 60, "min": 1, "max": 6000, "description": "The most requests sent to the console in a minute."},
+    {"name": "Request-Interval", "type": "int", "default": 60, "min": 1, "description": "Seconds between polls once everything pending has been fetched."}
+  ],
+  "http": {"allowedHosts": ["{host:Domain}"], "timeoutSeconds": 30},
+  "docs": [
+    {"name": "Canary API", "link": "https://docs.canary.tools/"}
+  ]
+}

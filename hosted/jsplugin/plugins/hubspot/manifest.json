@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "kind": "HubSpot",
+  "id": "hubspot.ingesters.gravwell.io",
+  "version": "1.0.0",
+  "description": "Polls a HubSpot account's activity APIs for audit logs, login activity and security activity.",
+  "singleton": true,
+  "sha256": "449a940ebd02918a44a6d6d503de010d4b186eec70c568f07e23a311d3a11bd6",
+  "streams": ["audit", "login", "security"],
+  "streamsFrom": "Api",
+  "defaultTagPrefix": "hubspot",
+  "defaultUUID": "07282527-d8e4-49c4-a1b1-6ab4b5546327",
+  "defaultIntervalSeconds": 60,
+  "config": [
+    {"name": "Access-Token", "type": "secret", "required": true, "description": "The access token of a private app with the account-info.security.read scope."},
+    {"name": "Api", "type": "[]string", "required": true, "enum": ["audit", "login", "security"], "description": "Which activity APIs to poll. The audit log is only offered to Enterprise accounts."},
+    {"name": "Base-URL", "type": "string", "default": "https://api.hubapi.com", "description": "The URL of the HubSpot API."},
+    {"name": "Lookback", "type": "int", "default": 24, "min": 0, "description": "Hours of history to fetch on the first run."},
+    {"name": "Event-Delay", "type": "int", "default": 60, "min": 0, "max": 3600, "description": "Seconds to stay behind the present, so that an event HubSpot records late is not missed."},
+    {"name": "Page-Size", "type": "int", "default": 100, "min": 1, "max": 200, "description": "The most records asked for in one request."},
+    {"name": "Requests-Per-Minute", "type": "int", "default": 300, "min": 1, "max": 6000, "description": "The most requests sent to HubSpot in a minute."},
+    {"name": "Request-Interval", "type": "int", "default": 60, "min": 1, "description": "Seconds between polls once everything pending has been fetched."}
+  ],
+  "http": {"allowedHosts": ["{host:Base-URL}"], "timeoutSeconds": 30},
+  "docs": [
+    {"name": "Account activity API", "link": "https://developers.hubspot.com/docs/api-reference/latest/account/audit-logs/guide"},
+    {"name": "API usage guidelines and limits", "link": "https://developers.hubspot.com/docs/developer-tooling/platform/usage-guidelines"}
+  ]
+}

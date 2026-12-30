@@ -431,15 +431,17 @@ func createRunner() action.Pair {
 			if err != nil {
 				return fail(err)
 			}
-			kind, err := connection.Client.GetIngesterKind(kindName)
-			if err != nil {
-				return fail(errors.New(apiErr(err, kindName, "ingester kind")))
-			}
-			vars, err := buildVariables(kind.Kind, kind.Variables, ch, false)
+			// the credential comes first: the kind is read as that credential's ingesters registered it,
+			// which is what the runner is checked against, and another credential's registration says nothing
+			cred, err := resolveCredential(credArg)
 			if err != nil {
 				return fail(err)
 			}
-			cred, err := resolveCredential(credArg)
+			kind, err := connection.Client.GetIngesterKind(cred.ID, kindName)
+			if err != nil {
+				return fail(kindErr(err, kindName, cred))
+			}
+			vars, err := buildVariables(kind.Kind, kind.Variables, ch, false)
 			if err != nil {
 				return fail(err)
 			}
