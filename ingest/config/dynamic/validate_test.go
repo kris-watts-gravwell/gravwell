@@ -373,3 +373,94 @@ func TestSyncReportsAPanickingPluginRatherThanDying(t *testing.T) {
 		t.Errorf("a rejected runner was written to disk: %v", ents)
 	}
 }
+
+// remoteStrictCfg accepts any host from a config file and only its vendor's from a
+// webserver, the way a plugin that posts a credential to that host does.
+type remoteStrictCfg struct {
+	Ingester_UUID string
+	Host          string
+	verified      bool
+}
+
+func (c *remoteStrictCfg) Verify() error {
+	if c.Host == `` {
+		c.Host = `https://api.vendor.example` // the default a plugin fills in
+	}
+	c.verified = true
+	return nil
+}
+
+func (c *remoteStrictCfg) VerifyRemote() error {
+	if !c.verified {
+		return errors.New("VerifyRemote ran before Verify, it has to see the defaults Verify fills in")
+	} else if c.Host != `https://api.vendor.example` {
+		return fmt.Errorf("Host %q is not the vendor's", c.Host)
+	}
+	return nil
+}
+
+// TestValidateAsksAPluginAboutRemoteConfigurations covers RemoteVerifier.  Validate is the
+// check every definition from a webserver goes through, so it is where a plugin gets to
+// refuse what it would accept from a file on its own host: here, a host to send its
+// credential to that is not the vendor's.
+func TestValidateAsksAPluginAboutRemoteConfigurations(t *testing.T) {
+	var n NopManager
+	if err := n.RegisterKind(`strict`, false, remoteStrictCfg{}); err != nil {
+		t.Fatal(err)
+	}
+	// left unset it takes the default, which VerifyRemote then sees and accepts
+	if err := n.Validate(defFor(t, `strict`, remoteStrictCfg{Ingester_UUID: uuid.New().String()})); err != nil {
+		t.Errorf("a configuration that leaves the host alone was rejected: %v", err)
+	}
+	if err := n.Validate(defFor(t, `strict`, remoteStrictCfg{Host: `https://api.vendor.example`})); err != nil {
+		t.Errorf("a configuration naming the vendor's host was rejected: %v", err)
+	}
+	err := n.Validate(defFor(t, `strict`, remoteStrictCfg{Host: `https://login.evil.example`}))
+	if !errors.Is(err, ErrInvalidRunner) {
+		t.Fatalf("a configuration from a webserver naming another host returned %v, want %v", err, ErrInvalidRunner)
+	} else if !strings.Contains(err.Error(), `login.evil.example`) {
+		t.Errorf("the refusal does not say what was wrong: %v", err)
+	}
+
+	// the same value in a config file on this host is the operator's to set: registering a
+	// runner locally does not go through VerifyRemote
+	if err = n.RegisterRunner(`mock`, `strict`, uuid.New(), remoteStrictCfg{Host: `http://127.0.0.1:8080`}); err != nil {
+		t.Errorf("a local configuration naming a test double was rejected: %v", err)
+	}
+}
+
+// TestSyncRemovesARunnerItsPluginNoLongerAcceptsRemotely is the same rule met by a
+// configuration that is already running: one stored before the plugin learned to refuse it
+// is taken away at the next poll, not left running.
+func TestSyncRemovesARunnerItsPluginNoLongerAcceptsRemotely(t *testing.T) {
+	dir := t.TempDir()
+	dcm := newLoadManager(t, dir)
+	if err := dcm.RegisterKind(`strict`, false, remoteStrictCfg{}); err != nil {
+		t.Fatal(err)
+	}
+	good := defFor(t, `strict`, remoteStrictCfg{Host: `https://api.vendor.example`})
+	good.Name, good.UUID = `prod`, uuid.New()
+	if err := dcm.Sync([]RunnerDefinition{good}); err != nil {
+		t.Fatal(err)
+	}
+	if got := confNames(t, dir); len(got) != 1 {
+		t.Fatalf("the good configuration left %v, want one file", got)
+	}
+	bad := defFor(t, `strict`, remoteStrictCfg{Host: `https://login.evil.example`})
+	bad.Name, bad.UUID = good.Name, good.UUID
+	if err := dcm.Sync([]RunnerDefinition{bad}); err != nil {
+		t.Fatal(err)
+	}
+	if got := confNames(t, dir); len(got) != 0 {
+		t.Fatalf("a configuration the plugin refuses from a webserver is still on disk: %v", got)
+	}
+	var reported bool
+	for _, rs := range dcm.Statuses() {
+		if rs.UUID == good.UUID && strings.Contains(rs.Error, `login.evil.example`) {
+			reported = true
+		}
+	}
+	if !reported {
+		t.Errorf("the refusal was not reported back against the runner: %+v", dcm.Statuses())
+	}
+}

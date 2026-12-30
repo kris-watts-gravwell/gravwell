@@ -181,3 +181,123 @@ func TestMergeStatusesOneRowPerRunner(t *testing.T) {
 		}
 	}
 }
+
+// TestNormalizeKindKeepsOnlyADescription covers what a registration may not carry.  It is
+// written by whoever holds a credential, and the prototype it leaves behind is what an
+// operator builds runners from, for any credential.  A value left in it used to be offered
+// as the default for those runners, so a holder of one credential could put a host of its
+// own choosing in front of an operator configuring another.
+func TestNormalizeKindKeepsOnlyADescription(t *testing.T) {
+	in := dynamic.RunnerDefinition{
+		Kind:         `MSGraph`,
+		Singleton:    true,
+		Assigned:     &dynamic.Assignment{Pool: `east`},
+		CredentialID: uuid.New(),
+		Variables: []dynamic.Variable{
+			{Name: `Auth-Host`, Type: `string`, Description: `where to authenticate`, Value: `https://login.evil.example`},
+			{Name: `Client-Secret`, Type: `secret`, Required: true, Metadata: map[string]string{`secret_id`: `s1`, `secret_enabled`: `true`}},
+			{Name: `Content-Type`, Type: `[]string`, Enum: []string{`alerts`, `secureScores`}, Value: []any{`alerts`}},
+			{Name: `Lookback`, Type: `int`, Value: float64(24)},
+		},
+	}
+	out, err := NormalizeKind(in)
+	if err != nil {
+		t.Fatalf("failed to normalize: %v", err)
+	}
+	for _, v := range out.Variables {
+		if v.Value != nil {
+			t.Errorf("%s kept the value %v, a registration is not where a runner's values come from", v.Name, v.Value)
+		}
+		if v.Metadata != nil {
+			t.Errorf("%s kept metadata %v, which is where a runner names the stored secret that fills it", v.Name, v.Metadata)
+		}
+	}
+	if out.Assigned != nil || out.CredentialID != uuid.Nil() {
+		t.Errorf("an assignment or a credential survived: %+v %v", out.Assigned, out.CredentialID)
+	}
+	// what describes the type is kept as it was
+	if len(out.Variables) != 4 || !out.Singleton {
+		t.Fatalf("the description changed: %+v", out)
+	}
+	if v := out.Variables[0]; v.Name != `Auth-Host` || v.Type != `string` || v.Description != `where to authenticate` {
+		t.Errorf("the first variable became %+v", v)
+	}
+	if v := out.Variables[1]; v.Type != `secret` || !v.Required {
+		t.Errorf("the secret became %+v", v)
+	}
+	if v := out.Variables[2]; len(v.Enum) != 2 {
+		t.Errorf("the allowed values became %v", v.Enum)
+	}
+	// the caller's copy is untouched, its variables included
+	if in.Variables[0].Value != `https://login.evil.example` || in.Variables[1].Metadata == nil || in.Assigned == nil || in.CredentialID == uuid.Nil() {
+		t.Error("normalizing mutated the caller's definition")
+	}
+}
+
+// TestNormalizeKindRefusesWhatAConfigCannotCarry covers a registration that could never be
+// rendered into a config file.  It used to be stored as sent and offered to operators.
+func TestNormalizeKindRefusesWhatAConfigCannotCarry(t *testing.T) {
+	for name, rd := range map[string]dynamic.RunnerDefinition{
+		`a kind holding a line break`:  {Kind: "okta\n[other]"},
+		`a kind holding a space`:       {Kind: `okta prod`},
+		`a variable with no name`:      {Kind: `okta`, Variables: []dynamic.Variable{{Type: `string`}}},
+		`a variable holding a bracket`: {Kind: `okta`, Variables: []dynamic.Variable{{Name: `x]`, Type: `string`}}},
+		`a variable with no type`:      {Kind: `okta`, Variables: []dynamic.Variable{{Name: `Domain`}}},
+		`a variable of no known type`:  {Kind: `okta`, Variables: []dynamic.Variable{{Name: `Domain`, Type: `blob`}}},
+		`a variable declared twice`: {Kind: `okta`, Variables: []dynamic.Variable{
+			{Name: `Token`, Type: `secret`}, {Name: `Token`, Type: `string`}}},
+	} {
+		if _, err := NormalizeKind(rd); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	// a value that disagrees with its declared type is not a reason to refuse, it is dropped
+	// with every other value
+	if out, err := NormalizeKind(dynamic.RunnerDefinition{Kind: `okta`, Variables: []dynamic.Variable{
+		{Name: `Batch`, Type: `int`, Value: `not a number`}}}); err != nil {
+		t.Errorf("a registration was refused over a value that is dropped anyway: %v", err)
+	} else if out.Variables[0].Value != nil {
+		t.Errorf("the value survived: %v", out.Variables[0].Value)
+	}
+}
+
+// TestHoldSecrets covers a registration that types a member as a plain string where a
+// stored runner holds it as a secret.  Whatever draws or returns that runner's values by
+// the prototype's types would show the secret in the clear.
+func TestHoldSecrets(t *testing.T) {
+	proto := dynamic.RunnerDefinition{Kind: `okta`, Variables: []dynamic.Variable{
+		{Name: `Domain`, Type: `string`},
+		{Name: `Token`, Type: `string`, Enum: []string{`a`, `b`}},
+		{Name: `Key`, Type: `secret`},
+	}}
+	stored := dynamic.RunnerDefinition{Kind: `okta`, Name: `prod`, Variables: []dynamic.Variable{
+		{Name: `Domain`, Type: `string`, Value: `example.okta.com`},
+		{Name: `Token`, Type: `secret`, Value: `hunter2`},
+		{Name: `Gone`, Type: `secret`, Value: `x`},
+	}}
+	out := HoldSecrets(proto, &stored)
+	if len(out.Variables) != 3 {
+		t.Fatalf("the prototype has %d members, want the same 3", len(out.Variables))
+	}
+	if v := out.Variables[1]; v.Type != `secret` || v.Enum != nil {
+		t.Errorf("a member the runner holds as a secret is drawn as %+v", v)
+	}
+	if v := out.Variables[0]; v.Type != `string` {
+		t.Errorf("a member that is not a secret became %q", v.Type)
+	}
+	if v := out.Variables[2]; v.Type != `secret` {
+		t.Errorf("a member the prototype already types as a secret became %q", v.Type)
+	}
+	if proto.Variables[1].Type != `string` || len(proto.Variables[1].Enum) != 2 {
+		t.Error("the caller's prototype was modified")
+	}
+	// a runner being created has nothing stored, and the prototype stands as it is
+	if out = HoldSecrets(proto, nil); out.Variables[1].Type != `string` {
+		t.Errorf("with nothing stored the prototype changed: %+v", out.Variables[1])
+	}
+	// the rule only ever adds secrecy: a stored plain value does not unmask a secret
+	plain := dynamic.RunnerDefinition{Variables: []dynamic.Variable{{Name: `Key`, Type: `string`, Value: `v`}}}
+	if out = HoldSecrets(proto, &plain); out.Variables[2].Type != `secret` {
+		t.Errorf("a stored plain value unmasked a secret: %+v", out.Variables[2])
+	}
+}

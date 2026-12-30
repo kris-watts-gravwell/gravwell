@@ -17,6 +17,7 @@ import (
 	"uuid"
 
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/server"
 )
 
 // field is one rendered input.  It is derived from the registered prototype, never from
@@ -96,34 +97,6 @@ func controlFor(v dynamic.Variable) string {
 	return `text`
 }
 
-// storedSecrets names the members a stored configuration holds as secrets.
-//
-// The form is drawn from the kind's current prototype, which is whatever the most recent
-// registration said.  If that registration types a member the stored configuration holds
-// as a secret as a plain string, drawing from it alone would put the stored credential in
-// the page.  Whichever of the two says secret wins, see keepSecret.
-func storedSecrets(cur *dynamic.RunnerDefinition) map[string]bool {
-	r := map[string]bool{}
-	if cur != nil {
-		for _, v := range cur.Variables {
-			if v.Type == `secret` {
-				r[v.Name] = true
-			}
-		}
-	}
-	return r
-}
-
-// keepSecret retypes a prototype member as a secret when the stored configuration holds
-// it as one, so it is masked and a blank submission keeps what is stored.
-func keepSecret(v dynamic.Variable, secrets map[string]bool) dynamic.Variable {
-	if secrets[v.Name] && v.Type != `secret` {
-		v.Type = `secret`
-		v.Enum = nil
-	}
-	return v
-}
-
 // renderValue turns a stored value into what the control should display.
 //
 // A secret renders as nothing, always.  Putting a credential into a password input still
@@ -184,7 +157,11 @@ func fieldsFor(proto dynamic.RunnerDefinition, cur *dynamic.RunnerDefinition) (r
 			existing[v.Name] = v.Value
 		}
 	}
-	secrets := storedSecrets(cur)
+	// The form is drawn from the kind's current prototype, which is whatever the most
+	// recent registration said.  A member the stored configuration holds as a secret stays
+	// one whatever that registration types it as, so it is masked and a blank submission
+	// keeps what is stored, see server.HoldSecrets.
+	proto = server.HoldSecrets(proto, cur)
 	// the requirement of a conditional member depends on the rest of the configuration,
 	// so it is asked of whichever one the form is actually showing
 	shown := proto
@@ -192,7 +169,6 @@ func fieldsFor(proto dynamic.RunnerDefinition, cur *dynamic.RunnerDefinition) (r
 		shown = *cur
 	}
 	for _, v := range proto.Variables {
-		v = keepSecret(v, secrets)
 		f := field{
 			Name:        v.Name,
 			Type:        string(v.Type),
@@ -203,11 +179,10 @@ func fieldsFor(proto dynamic.RunnerDefinition, cur *dynamic.RunnerDefinition) (r
 		if v.RequiredWhen != nil {
 			f.RequiredWhen = describeCondition(v.RequiredWhen)
 		}
-		val, ok := existing[v.Name]
-		if !ok {
-			// no configured value, fall back to whatever default the prototype carries
-			val = v.Value
-		}
+		// only what the runner itself holds is ever drawn.  A prototype is a registration,
+		// written by a holder of a credential, and has no say in what a field starts as:
+		// server.NormalizeKind strips its values, and nothing here would use one if it did.
+		val := existing[v.Name]
 		switch f.Control {
 		case `bool`:
 			f.Checked = truthy(val)
@@ -316,9 +291,9 @@ func parseForm(proto dynamic.RunnerDefinition, form url.Values, cur *dynamic.Run
 	// only while another one holds a particular value, and which value that is arrives in
 	// this same submission: checking as we go would be asking the question before the
 	// answer had been read.
-	secrets := storedSecrets(cur)
+	// a stored secret stays a secret whatever the prototype now says, see fieldsFor
+	proto = server.HoldSecrets(proto, cur)
 	for _, pv := range proto.Variables {
-		pv = keepSecret(pv, secrets)
 		raw := strings.TrimSpace(form.Get(`var.` + pv.Name))
 		v := dynamic.Variable{
 			Name:         pv.Name,

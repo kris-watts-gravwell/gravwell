@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gravwell/gravwell/v4/hosted"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
 )
 
 const (
@@ -25,6 +26,26 @@ const (
 	defaultGraphHost                     = "https://graph.microsoft.com"
 	defaultAuthHost                      = "https://login.microsoftonline.com"
 	defaultIngesterUUIDStr        string = "d3667414-e373-4692-a1e2-3a18147e5aa6"
+)
+
+// The Microsoft Graph and Microsoft Entra endpoints of each national cloud, as Microsoft
+// documents them: global, US Government L4, US Government L5 (DOD) and China operated by
+// 21Vianet.  A configuration from a webserver may name only these, see VerifyRemote: the
+// tenant's client secret is posted to Auth-Host and the token it buys is presented to
+// Graph-Host.
+var (
+	graphHosts = []string{
+		"graph.microsoft.com",
+		"graph.microsoft.us",
+		"dod-graph.microsoft.us",
+		"microsoftgraph.chinacloudapi.cn",
+	}
+	authHosts = []string{
+		"login.microsoftonline.com",
+		"login.microsoftonline.us",
+		"login.partner.microsoftonline.cn",
+		"login.chinacloudapi.cn",
+	}
 )
 
 type ErrInvalidConfigValue struct {
@@ -159,3 +180,17 @@ func (c *Config) Tags() []string {
 func (c *Config) Singleton() bool { return true }
 
 var _ interface{ Singleton() bool } = (*Config)(nil) // compile time interface check
+
+// VerifyRemote implements dynamic.RemoteVerifier.  A configuration that arrived from a
+// webserver may point Graph-Host and Auth-Host only at Microsoft's own endpoints, so that
+// nothing able to put a value into a runner can have this host's client secret posted to a
+// host of its choosing.  A config file on the ingester may still name any host, a test
+// double included.  Verify has run by now, so neither is empty.
+func (c *Config) VerifyRemote() error {
+	return errors.Join(
+		hosted.VerifyServiceURL("Graph-Host", c.Graph_Host, hosted.HostIn(graphHosts...)),
+		hosted.VerifyServiceURL("Auth-Host", c.Auth_Host, hosted.HostIn(authHosts...)),
+	)
+}
+
+var _ dynamic.RemoteVerifier = (*Config)(nil) // compile time interface check

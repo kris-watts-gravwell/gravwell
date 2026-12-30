@@ -14,10 +14,12 @@ import (
 	"slices"
 
 	"github.com/gravwell/gravwell/v4/hosted"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
 )
 
 const (
 	defaultHost                     = "https://api.services.mimecast.com"
+	mimecastDomain                  = "mimecast.com" // every regional API host is beneath it
 	defaultLookback                 = 24
 	defaultRequestsPerMinute        = 5
 	defaultInterval                 = 300
@@ -106,3 +108,14 @@ func (c *Config) Tags() (tags []string) {
 func (c *Config) Singleton() bool { return true }
 
 var _ interface{ Singleton() bool } = (*Config)(nil) // compile time interface check
+
+// VerifyRemote implements dynamic.RemoteVerifier.  A configuration that arrived from a
+// webserver may point Host only at Mimecast, so that nothing able to put a value into a
+// runner can have this host's client ID and secret posted to a host of its choosing.  A
+// config file on the ingester may still name any host, a test double included.  Verify has
+// run by now, so Host is not empty.
+func (c *Config) VerifyRemote() error {
+	return hosted.VerifyServiceURL("Host", c.Host, hosted.HostUnder(mimecastDomain))
+}
+
+var _ dynamic.RemoteVerifier = (*Config)(nil) // compile time interface check

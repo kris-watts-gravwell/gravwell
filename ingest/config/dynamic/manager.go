@@ -183,6 +183,23 @@ func (n *NopManager) RegisterKind(kind string, singleton bool, v any) (err error
 	return
 }
 
+// RemoteVerifier is an OPTIONAL interface a plugin config may implement to hold a
+// configuration that arrived from a webserver to more than Verify holds every
+// configuration to.
+//
+// Verify answers "can this run", and a config file written by someone with a shell on the
+// box may say things a configuration arriving over the network must not: the usual case is
+// the host a plugin sends its credentials to, which a file may point at a test double and
+// a webserver may only point at the vendor.  It is the same line dynamic:"local" draws,
+// for a member that has to stay settable remotely within limits.
+//
+// VerifyRemote is called after Verify, on the same value, every time a definition from a
+// webserver is checked, which is on every poll and every push.  A definition it refuses is
+// not written, and one already running is removed, see sync.
+type RemoteVerifier interface {
+	VerifyRemote() error
+}
+
 // Validate reports whether a definition is one this ingester could actually run.
 //
 // It is the same path the configuration takes for real, which is what makes the answer
@@ -285,6 +302,13 @@ func (n *NopManager) validateLocked(rd RunnerDefinition) (err error) {
 		// Verify is optional, a plugin that does not have one has nothing further to say
 		if v, ok := cur.Interface().(interface{ Verify() error }); ok {
 			if err = v.Verify(); err != nil {
+				return fmt.Errorf("%w: %w", ErrInvalidRunner, err)
+			}
+		}
+		// and so is the stricter word a plugin may have for a configuration that did not
+		// come from this host.  After Verify, so it sees the defaults Verify filled in.
+		if v, ok := cur.Interface().(RemoteVerifier); ok {
+			if err = v.VerifyRemote(); err != nil {
 				return fmt.Errorf("%w: %w", ErrInvalidRunner, err)
 			}
 		}

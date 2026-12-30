@@ -28,6 +28,7 @@ import (
 	"github.com/gravwell/gravwell/v4/ingest/attach"
 	"github.com/gravwell/gravwell/v4/ingest/config"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/server"
 )
 
 // These tests live here rather than next to the dynamic package to prevent import cycles
@@ -307,5 +308,98 @@ func TestBaseConfigsFlatten(t *testing.T) {
 		`Request-Interval`, `Host`}
 	if !reflect.DeepEqual(names, want) {
 		t.Errorf("variables:\n got %q\nwant %q", names, want)
+	}
+}
+
+// registered maps every shipped plugin the way an ingester registers it: from a zero
+// config, with no name and no UUID.
+func registered(t *testing.T) (n *dynamic.NopManager, protos map[string]dynamic.RunnerDefinition) {
+	t.Helper()
+	kinds, err := Kinds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, protos = &dynamic.NopManager{}, map[string]dynamic.RunnerDefinition{}
+	for _, pk := range kinds {
+		if err = n.RegisterKind(pk.Kind, pk.Singleton, pk.Config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, rd := range n.Kinds() {
+		protos[rd.Kind] = rd
+	}
+	return
+}
+
+// TestEveryPluginRegistrationIsAcceptedAsItIs holds the webserver's checks on a
+// registration to what every shipped plugin already sends.  A webserver strips values from
+// a registration and refuses names and types a config file cannot carry; a real plugin's
+// prototype has to come through that unchanged, or the check would be refusing or
+// rewriting the fleet's own registrations.
+func TestEveryPluginRegistrationIsAcceptedAsItIs(t *testing.T) {
+	_, protos := registered(t)
+	if len(protos) == 0 {
+		t.Fatal("no plugin kinds to check")
+	}
+	for kind, rd := range protos {
+		out, err := server.NormalizeKind(rd)
+		if err != nil {
+			t.Errorf("%s: a shipped plugin's registration is refused: %v", kind, err)
+			continue
+		}
+		if !reflect.DeepEqual(out, rd) {
+			t.Errorf("%s: normalizing changed a shipped plugin's registration\n got %+v\nwant %+v", kind, out, rd)
+		}
+	}
+}
+
+// remote builds the definition a webserver would send for cfg: the mapped config, with the
+// secrets the mapping withholds put back the way a saved runner carries them.
+func remote(t *testing.T, kind string, cfg any, secrets map[string]string) dynamic.RunnerDefinition {
+	t.Helper()
+	rd, err := dynamic.MapRunnerDefinition(kind, `prod`, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range rd.Variables {
+		if v, ok := secrets[rd.Variables[i].Name]; ok {
+			rd.Variables[i].Value = v
+		}
+	}
+	return rd
+}
+
+// TestRemoteConfigurationCannotRedirectCredentials runs the real plugins through the check
+// every definition from a webserver gets.  A configuration that points MSGraph or Mimecast
+// at a host that is not the vendor's is refused, so the secret it carries is never posted
+// there; the vendor's own hosts, another national cloud included, are accepted.
+func TestRemoteConfigurationCannotRedirectCredentials(t *testing.T) {
+	n, _ := registered(t)
+	graph := func(auth string) dynamic.RunnerDefinition {
+		return remote(t, `MSGraph`, msgraph.Config{
+			Tenant_ID: `tenant`, Client_ID: `client`, Content_Type: []msgraph.ContentType{msgraph.ContentAlerts},
+			Tag_Name: `msgraph`, Auth_Host: auth,
+		}, map[string]string{`Client-Secret`: `the-tenant-secret`})
+	}
+	mime := func(host string) dynamic.RunnerDefinition {
+		return remote(t, `Mimecast`, mimecast.Config{Api: []mimecast.Api{mimecast.AuditApi}, Host: host},
+			map[string]string{`Client-Id`: `id`, `Client-Secret`: `secret`})
+	}
+	for name, tc := range map[string]struct {
+		rd dynamic.RunnerDefinition
+		ok bool
+	}{
+		`msgraph, hosts left alone`:       {graph(``), true},
+		`msgraph, US Government`:          {graph(`https://login.microsoftonline.us`), true},
+		`msgraph, another host`:           {graph(`https://login.microsoftonline.com.evil.example`), false},
+		`msgraph, the vendor as userinfo`: {graph(`https://login.microsoftonline.com@evil.example`), false},
+		`mimecast, host left alone`:       {mime(``), true},
+		`mimecast, a region`:              {mime(`https://us-api.services.mimecast.com`), true},
+		`mimecast, another host`:          {mime(`https://api.evil.example`), false},
+	} {
+		err := n.Validate(tc.rd)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: Validate = %v, want ok=%v", name, err, tc.ok)
+		}
 	}
 }

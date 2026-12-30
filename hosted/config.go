@@ -4,6 +4,9 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"net/url"
+	"slices"
+	"strings"
 	"time"
 	"uuid"
 
@@ -117,6 +120,53 @@ func (t *MultiTagConfig) ResolveTag(kind, defaultPrefix string) string {
 		return t.Tag_Prefix + "-" + kind
 	}
 	return defaultPrefix + "-" + kind
+}
+
+// VerifyServiceURL checks the base URL a plugin sends its credentials to: it has to be
+// https, name a host that allowed accepts, and be nothing but scheme and host.
+//
+// A configuration can arrive from a webserver rather than from someone with a shell on the
+// box, and the URL is where the plugin posts its client secret or presents its token.  Left
+// open, whoever can get a value into that member, by editing a runner or by anything that
+// fills a form in for the person who does, has the secret sent to a host of their choosing.
+// So the host is held to the vendor's own.
+//
+// Nothing may follow the host.  The plugins build request URLs by appending a path to this
+// string, and userinfo, a query or a fragment in it can move the host or swallow the path:
+// in https://login.microsoftonline.com@evil.example the host is evil.example.
+func VerifyServiceURL(field, raw string, allowed func(host string) bool) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid %s %q: %w", field, raw, err)
+	}
+	if u.Scheme != "https" {
+		return fmt.Errorf("%s %q must use https", field, raw)
+	}
+	if u.Host == "" || strings.TrimSuffix(raw, "/") != "https://"+u.Host {
+		return fmt.Errorf("%s %q must be https:// and a host, with nothing else", field, raw)
+	}
+	if host := strings.ToLower(u.Hostname()); !allowed(host) {
+		return fmt.Errorf("%s host %q is not one this plugin may send credentials to", field, host)
+	}
+	return nil
+}
+
+// HostIn accepts exactly the named hosts, for VerifyServiceURL.
+func HostIn(hosts ...string) func(string) bool {
+	return func(host string) bool { return slices.Contains(hosts, host) }
+}
+
+// HostUnder accepts each named domain and every host beneath it, for VerifyServiceURL.
+// The leading dot in the comparison is what refuses a look-alike such as notmimecast.com.
+func HostUnder(domains ...string) func(string) bool {
+	return func(host string) bool {
+		for _, d := range domains {
+			if host == d || strings.HasSuffix(host, "."+d) {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // MinInterval is the shortest gap a hosted plugin may be configured to leave between two

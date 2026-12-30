@@ -125,6 +125,13 @@ func validName(what, name string) error {
 	return nil
 }
 
+// CheckKindName refuses a kind name that cannot be written into a config file as it stands,
+// see iniIdent.  An ingester refuses to render such a kind; this lets a webserver refuse to
+// store one in the first place.
+func CheckKindName(kind string) error {
+	return validName(`kind`, kind)
+}
+
 type ValueType string
 
 const (

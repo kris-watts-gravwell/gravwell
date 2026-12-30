@@ -25,7 +25,7 @@ func (c *Client) post[RequestT, ResponseT any](url string, in *RequestT) (respon
 	if err != nil {
 		return response, err
 	}
-	resp, err := c.reqDriver(http.MethodPost, url, body, nil)
+	resp, err := c.reqDriverSending(http.MethodPost, url, in, body, nil)
 	defer drainResponse(resp)
 	if err != nil {
 		return response, err
@@ -44,7 +44,7 @@ func (c *Client) put[RequestT, ResponseT any](url string, in *RequestT) (respons
 	if err != nil {
 		return response, err
 	}
-	resp, err := c.reqDriver(http.MethodPut, url, body, nil)
+	resp, err := c.reqDriverSending(http.MethodPut, url, in, body, nil)
 	defer drainResponse(resp)
 	if err != nil {
 		return response, err
@@ -66,7 +66,7 @@ func (c *Client) patch[PatchT any, ResponseT any](url string, data PatchT) (patc
 		return patched, ErrEmptyPatch
 	}
 
-	resp, err := c.reqDriver(http.MethodPatch, url, body, nil)
+	resp, err := c.reqDriverSending(http.MethodPatch, url, data, body, nil)
 	defer drainResponse(resp)
 	if err != nil {
 		return patched, err
@@ -161,7 +161,7 @@ func (c *Client) requestReader(method, url string, body any, params ...urlParam)
 			return nil, err
 		}
 	}
-	resp, err := c.reqDriver(method, url, b, nil, params...)
+	resp, err := c.reqDriverSending(method, url, body, b, nil, params...)
 	if err != nil {
 		drainResponse(resp)
 		return nil, err
@@ -174,6 +174,13 @@ func (c *Client) requestReader(method, url string, body any, params ...urlParam)
 //
 // okCodes is the set of non-200 codes that will be swallowed (instead of erroring).
 func (c *Client) reqDriver(method string, url string, body []byte, okCodes []int, params ...urlParam) (*http.Response, error) {
+	return c.reqDriverSending(method, url, nil, body, okCodes, params...)
+}
+
+// reqDriverSending is reqDriver for a body that was marshalled from sent.
+// The object log gets the body as text, as it does from reqDriver, unless sent's type holds a secret:
+// then it gets sent with the secret withheld (see secretMembers).
+func (c *Client) reqDriverSending(method string, url string, sent any, body []byte, okCodes []int, params ...urlParam) (*http.Response, error) {
 	if c.state != STATE_AUTHED {
 		return nil, ErrNoLogin
 	}
@@ -200,7 +207,11 @@ func (c *Client) reqDriver(method string, url string, body []byte, okCodes []int
 		req.URL.RawQuery = q.Encode()
 	}
 
-	c.objLog.Log("WEB REQ "+req.Method, url, string(body))
+	if red, ok := redact(sent); ok {
+		c.objLog.Log("WEB REQ "+req.Method, url, red)
+	} else {
+		c.objLog.Log("WEB REQ "+req.Method, url, string(body))
+	}
 	resp, err := c.clnt.Do(req)
 	if err != nil {
 		c.objLog.Log("WEB "+req.Method+" Error "+err.Error(), url, nil)

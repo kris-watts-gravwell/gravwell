@@ -174,7 +174,7 @@ func NewOpts(opts Opts) (*Client, error) {
 		enforceCert: !opts.InsecureNoEnforceCerts,
 		hm:          hdrMap,
 		qm:          newQueryMap(),
-		objLog:      opts.ObjLogger,
+		objLog:      redactingLog{opts.ObjLogger}, // nothing reaches the log but through this
 		wsScheme:    wsScheme,
 		httpScheme:  httpScheme,
 		tlsConfig:   tlsConfig,

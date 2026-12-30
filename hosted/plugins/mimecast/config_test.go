@@ -222,3 +222,33 @@ func TestConfigEqual(t *testing.T) {
 		Preprocessor:        []string{"pp"},
 	})
 }
+
+// TestVerifyRemote covers where a configuration from a webserver may send the client ID
+// and secret: Mimecast, and nowhere else.  A config file on the ingester is not held to it,
+// which is what lets example.conf point at a test double.
+func TestVerifyRemote(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		host string
+		ok   bool
+	}{
+		{"default", "", true},
+		{"global", "https://api.services.mimecast.com", true},
+		{"a region", "https://us-api.services.mimecast.com", true},
+		{"another host", "https://api.services.mimecast.com.evil.example", false},
+		{"a look-alike", "https://notmimecast.com", false},
+		{"as userinfo", "https://api.services.mimecast.com@evil.example", false},
+		{"plain http", "http://api.services.mimecast.com", false},
+		{"a test double", "http://localhost:8080", false},
+	} {
+		c := &Config{Client_Id: "id", Client_Secret: "secret", Api: []Api{AuditApi}, Host: tc.host}
+		if err := c.Verify(); err != nil {
+			t.Errorf("%s: Verify refused a configuration a file may hold: %v", tc.name, err)
+			continue
+		}
+		if err := c.VerifyRemote(); (err == nil) != tc.ok {
+			t.Errorf("%s: VerifyRemote = %v, want ok=%v", tc.name, err, tc.ok)
+		}
+	}
+}

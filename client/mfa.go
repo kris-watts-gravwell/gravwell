@@ -102,6 +102,18 @@ func (c *Client) AdminClearMFA(uid int32) error {
 	return c.methodStaticParamURL(http.MethodDelete, usersIdMfaClearUrl(uid), nil, nil)
 }
 
+// recoveryCodesResponse is what the API answers GenerateRecoveryCodes with.
+// We have to do a little dance here because to be extra safe,
+// we've specified that types.RecoveryCodes should ignore the
+// Codes field when doing JSON encoding/decoding.
+// The type has a name so the object log can be told to withhold the codes (see secretMembers).
+type recoveryCodesResponse struct {
+	Enabled   bool
+	Codes     []string
+	Remaining int
+	Generated time.Time
+}
+
 // GenerateRecoveryCodes regenerates the user's recovery codes.
 func (c *Client) GenerateRecoveryCodes(user, pass string, authtype types.AuthType, code string) (codes types.RecoveryCodes, err error) {
 	rq := types.MFAAuthRequest{
@@ -110,15 +122,7 @@ func (c *Client) GenerateRecoveryCodes(user, pass string, authtype types.AuthTyp
 		AuthType: authtype,
 		AuthCode: code,
 	}
-	// We have to do a little dance here because to be extra safe,
-	// we've specified that types.RecoveryCodes should ignore the
-	// Codes field when doing JSON encoding/decoding.
-	var resp struct {
-		Enabled   bool
-		Codes     []string
-		Remaining int
-		Generated time.Time
-	}
+	var resp recoveryCodesResponse
 	if err = c.methodStaticPushURL(http.MethodPost, mfaRecoveryCodesGenerateUrl(), rq, &resp, nil, nil); err == nil {
 		codes = types.RecoveryCodes{
 			Enabled:   resp.Enabled,

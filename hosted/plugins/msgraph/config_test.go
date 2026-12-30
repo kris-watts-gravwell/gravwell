@@ -89,3 +89,42 @@ func TestConfigEqual(t *testing.T) {
 		Auth_Host:           defaultAuthHost,
 	})
 }
+
+// TestVerifyRemote covers where a configuration from a webserver may send the tenant's
+// client secret: Microsoft's own endpoints, in any of its national clouds, and nowhere
+// else.  A config file on the ingester is not held to it.
+func TestVerifyRemote(t *testing.T) {
+	base := func(graph, auth string) *Config {
+		return &Config{Tenant_ID: "t", Client_ID: "c", Client_Secret: "s", Content_Type: []ContentType{ContentAlerts},
+			Graph_Host: graph, Auth_Host: auth}
+	}
+	for _, tc := range []struct {
+		name        string
+		graph, auth string
+		ok          bool
+	}{
+		{"defaults", "", "", true},
+		{"global", "https://graph.microsoft.com", "https://login.microsoftonline.com", true},
+		{"US Government L4", "https://graph.microsoft.us", "https://login.microsoftonline.us", true},
+		{"US Government L5", "https://dod-graph.microsoft.us", "https://login.microsoftonline.us", true},
+		{"China", "https://microsoftgraph.chinacloudapi.cn", "https://login.partner.microsoftonline.cn", true},
+		{"China, the other login host", "https://microsoftgraph.chinacloudapi.cn", "https://login.chinacloudapi.cn", true},
+
+		{"another auth host", "", "https://login.microsoftonline.com.evil.example", false},
+		{"auth host as userinfo", "", "https://login.microsoftonline.com@evil.example", false},
+		{"auth over http", "", "http://login.microsoftonline.com", false},
+		{"auth with a path", "", "https://login.microsoftonline.com/elsewhere", false},
+		{"another graph host", "https://graph.evil.example", "", false},
+		{"a different Microsoft host for graph", "https://example.microsoft.com", "", false},
+		{"a test double", "http://127.0.0.1:8080", "http://127.0.0.1:8080", false},
+	} {
+		c := base(tc.graph, tc.auth)
+		if err := c.Verify(); err != nil {
+			t.Errorf("%s: Verify refused a configuration a file may hold: %v", tc.name, err)
+			continue
+		}
+		if err := c.VerifyRemote(); (err == nil) != tc.ok {
+			t.Errorf("%s: VerifyRemote = %v, want ok=%v", tc.name, err, tc.ok)
+		}
+	}
+}

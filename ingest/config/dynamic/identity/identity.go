@@ -18,6 +18,10 @@
 // Nothing here expires.  A credential stops working when the webserver that issued it
 // stops accepting its certificate, which is a decision the webserver makes against its own
 // records on every connection, see rpc.ServerConfig.VerifyPeer.
+//
+// Nothing here depends on a clock either.  A certificate's dates say nothing about whether
+// it is good, so they are never compared with the time on the host that checks it: an
+// ingester whose clock is wrong is still an ingester that holds its credential.
 package identity
 
 import (
@@ -62,6 +66,12 @@ var (
 
 // noExpiry is the date X.509 reserves for a certificate with no well defined expiry.
 var noExpiry = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+
+// validFrom is the start date every certificate here carries.  It is fixed, and long past,
+// so it does not record the clock of the host that issued the certificate and no clock
+// that checks one can be behind it.  A build from before verify stopped consulting the
+// clock accepts it too.
+var validFrom = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // Credential is a private key, the certificate issued for it, and the authority
 // certificates its holder trusts.  An ingester's credential and a webserver's identity are
@@ -217,11 +227,19 @@ func verify(cert *x509.Certificate, roots []*x509.Certificate, usage x509.ExtKey
 	if _, ok := cert.PublicKey.(*mldsa.PublicKey); !ok {
 		return fmt.Errorf("%w: certificate key is not %s", ErrUntrusted, Algorithm)
 	}
+	// The chain is checked as of a moment every certificate in it had begun by, never as
+	// of now: left to itself Verify compares the dates with this host's clock, and a host
+	// whose clock is behind then refuses a good certificate as not yet valid.  The dates
+	// are not what makes a certificate good here, see the package documentation.
 	pool := x509.NewCertPool()
+	at := cert.NotBefore
 	for _, r := range roots {
 		pool.AddCert(r)
+		if r.NotBefore.After(at) {
+			at = r.NotBefore
+		}
 	}
-	if _, err := cert.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{usage}}); err != nil {
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{usage}, CurrentTime: at}); err != nil {
 		return fmt.Errorf("%w: %w", ErrUntrusted, err)
 	}
 	return nil
@@ -367,7 +385,8 @@ func (a *Authority) issue(name, urn string, usage x509.ExtKeyUsage) (*Credential
 	return &Credential{Key: key, Certificate: cert, Roots: []*x509.Certificate{a.cert}}, nil
 }
 
-// template is what every certificate here starts from: a random serial and no expiry.
+// template is what every certificate here starts from: a random serial, a fixed start and
+// no expiry.
 func template(name string) (*x509.Certificate, error) {
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 126))
 	if err != nil {
@@ -376,8 +395,7 @@ func template(name string) (*x509.Certificate, error) {
 	return &x509.Certificate{
 		SerialNumber: serial.Add(serial, big.NewInt(1)),
 		Subject:      pkix.Name{CommonName: name},
-		// backdated a little so a peer whose clock runs slightly behind still accepts it
-		NotBefore: time.Now().Add(-time.Hour).UTC(),
-		NotAfter:  noExpiry,
+		NotBefore:    validFrom,
+		NotAfter:     noExpiry,
 	}, nil
 }

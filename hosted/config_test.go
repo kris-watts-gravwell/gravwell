@@ -311,3 +311,49 @@ func TestValidatePolling(t *testing.T) {
 		}
 	}
 }
+
+// TestVerifyServiceURL covers the URL a plugin posts its credentials to.  The plugins build
+// request URLs by appending a path to it, so anything after the host can move the request
+// somewhere else while still looking like the vendor.
+func TestVerifyServiceURL(t *testing.T) {
+	t.Parallel()
+	exact := HostIn("login.vendor.example", "login.vendor.example.cn")
+	under := HostUnder("vendor.example")
+	for _, tc := range []struct {
+		name    string
+		raw     string
+		allowed func(string) bool
+		ok      bool
+	}{
+		{"the host itself", "https://login.vendor.example", exact, true},
+		{"another listed host", "https://login.vendor.example.cn", exact, true},
+		{"a trailing slash", "https://login.vendor.example/", exact, true},
+		{"a port", "https://login.vendor.example:8443", exact, true},
+		{"upper case", "https://LOGIN.vendor.example", exact, true},
+		{"a host beneath the domain", "https://eu-api.services.vendor.example", under, true},
+		{"the domain itself", "https://vendor.example", under, true},
+
+		{"plain http", "http://login.vendor.example", exact, false},
+		{"no scheme", "login.vendor.example", exact, false},
+		{"another host", "https://login.evil.example", exact, false},
+		{"a subdomain of a listed host", "https://x.login.vendor.example", exact, false},
+		{"the vendor as a prefix", "https://login.vendor.example.evil.example", exact, false},
+		{"the vendor as userinfo", "https://login.vendor.example@evil.example", exact, false},
+		{"the vendor as userinfo with a port", "https://login.vendor.example:443@evil.example", exact, false},
+		{"userinfo on the right host", "https://user:pw@login.vendor.example", exact, false},
+		{"a path", "https://login.vendor.example/elsewhere", exact, false},
+		{"a query", "https://login.vendor.example?x=", exact, false},
+		{"an empty query", "https://login.vendor.example?", exact, false},
+		{"a fragment", "https://login.vendor.example#", exact, false},
+		{"a look-alike domain", "https://notvendor.example", under, false},
+		{"the domain as a prefix", "https://vendor.example.evil.example", under, false},
+		{"no host", "https://", exact, false},
+		{"empty", "", exact, false},
+		{"not a URL", "https://login.vendor.example\n.evil.example", exact, false},
+	} {
+		err := VerifyServiceURL("Host", tc.raw, tc.allowed)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: VerifyServiceURL(%q) = %v, want ok=%v", tc.name, tc.raw, err, tc.ok)
+		}
+	}
+}

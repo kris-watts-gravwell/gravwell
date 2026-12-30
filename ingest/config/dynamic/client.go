@@ -173,16 +173,37 @@ func (dcm *DynamicConfigManager) dial(endpoint string) (*rpc.Session, error) {
 
 // session runs one connection: declare what we can run, then poll for what we should be
 // running until the session drops or we are shut down.
+//
+// A call the webserver refuses does not end the session.  A refusal is the webserver's
+// answer to that one call, and the reasons for one pass: a webserver that cannot reach its
+// credential records refuses every call until it can, and keeps the session open so that
+// nobody has to reconnect when it comes back.  Dropping the session here would undo that,
+// because the handshake asks the same records and is refused the same way, so every
+// ingester would sit disconnected for the length of the outage and redial together at the
+// end of it.  The call is simply made again at the next poll.  A webserver that means a
+// session to end closes it, and that still ends it here.
 func (dcm *DynamicConfigManager) session(sess *rpc.Session) (err error) {
-	if err = dcm.sendRegistrations(sess); err != nil {
-		return fmt.Errorf("failed to register kinds %w", err)
-	}
+	// registered says the webserver holds what this session can run.  Nothing is asked
+	// for until it does: a webserver that has no kinds for us answers a poll with no
+	// runners, and applying that would remove every configuration it had sent before.
+	var registered bool
 
 	tckr := time.NewTicker(dcm.pollInterval)
 	defer tckr.Stop()
 	for {
-		if err = dcm.refresh(sess); err != nil {
-			return
+		if !registered {
+			if err = dcm.sendRegistrations(sess); err == nil {
+				registered = true
+			} else if !refused(err) {
+				return fmt.Errorf("failed to register kinds %w", err)
+			} else {
+				dcm.lgr.Warn("dynamic config registration refused, trying again at the next poll", log.KVErr(err))
+			}
+		}
+		if registered {
+			if err = dcm.refresh(sess); err != nil {
+				return
+			}
 		}
 		select {
 		case <-dcm.ctx.Done():
@@ -192,9 +213,7 @@ func (dcm *DynamicConfigManager) session(sess *rpc.Session) (err error) {
 		case <-dcm.nudge:
 			// something changed locally, usually a newly registered kind, so redeclare
 			// before asking again
-			if err = dcm.sendRegistrations(sess); err != nil {
-				return fmt.Errorf("failed to register kinds %w", err)
-			}
+			registered = false
 		case <-dcm.poll:
 			// the webserver asked us to poll now, see MethodRefresh
 		case <-tckr.C:
@@ -236,12 +255,26 @@ func (dcm *DynamicConfigManager) refresh(sess *rpc.Session) (err error) {
 	ctx, cf := context.WithTimeout(dcm.ctx, callTimeout)
 	defer cf()
 	if err = sess.Call(ctx, MethodListRunners, q, &set); err != nil {
+		if refused(err) {
+			// nothing was handed over, so nothing is applied and nothing is reported:
+			// what is running stays as it is until a poll is answered, see session
+			dcm.lgr.Warn("dynamic config poll refused, trying again at the next poll", log.KVErr(err))
+			return nil
+		}
 		return
 	}
 	if err = dcm.Sync(set.Runners); err != nil {
 		return
 	}
 	return dcm.reportStatus(sess)
+}
+
+// refused reports whether a call failed because the webserver answered it with an error,
+// as opposed to the connection failing or the call timing out.  The session is still good
+// after a refusal.
+func refused(err error) bool {
+	_, ok := errors.AsType[rpc.RemoteError](err)
+	return ok
 }
 
 // reportStatus tells the webserver what became of the configurations it handed us.
@@ -265,7 +298,7 @@ func (dcm *DynamicConfigManager) reportStatus(sess *rpc.Session) (err error) {
 	ctx, cf := context.WithTimeout(dcm.ctx, callTimeout)
 	defer cf()
 	if err = sess.Call(ctx, MethodReportStatus, req, nil); err != nil {
-		if _, ok := errors.AsType[rpc.RemoteError](err); ok {
+		if refused(err) {
 			dcm.lgr.Warn("dynamic config status report refused", log.KVErr(err))
 			return nil
 		}
