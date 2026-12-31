@@ -236,14 +236,14 @@ func TestPluginDelete(t *testing.T) {
 	if !strings.Contains(msg, "2 runner(s)") || !strings.Contains(msg, "--with-runners") || strings.Contains(msg, "Reason") {
 		t.Errorf("a plugin that runners depend on: %s", msg)
 	}
-	if f.lastQuery != "" && strings.Contains(f.lastQuery, "delete_runners") {
-		t.Errorf("runners were to be deleted without being asked for: %s", f.lastQuery)
+	if strings.Contains(f.queries["DELETE /api/ingester-plugins/Canary"], "delete_runners") {
+		t.Errorf("runners were to be deleted without being asked for: %s", f.queries["DELETE /api/ingester-plugins/Canary"])
 	}
 	if msg = mustFail(t, deletePlugins(), "--with-runners", "Canary"); strings.Contains(msg, "give --with-runners") {
 		t.Errorf("the refusal suggests the flag that was given: %s", msg)
 	}
-	if !strings.Contains(f.lastQuery, "delete_runners=true") {
-		t.Errorf("--with-runners sent the query %q", f.lastQuery)
+	if !strings.Contains(f.queries["DELETE /api/ingester-plugins/Canary"], "delete_runners=true") {
+		t.Errorf("--with-runners sent the query %q", f.queries["DELETE /api/ingester-plugins/Canary"])
 	}
 }
 
@@ -274,5 +274,33 @@ func TestPluginsOff(t *testing.T) {
 		if !strings.Contains(msg, off) || strings.Contains(msg, "Reason") || strings.Contains(msg, "503") {
 			t.Errorf("%s: %s", name, msg)
 		}
+	}
+}
+
+// A version an ingester still runs is deleted only when that is insisted on, and --force is only suggested where it helps.
+func TestPluginDeleteVersionInUse(t *testing.T) {
+	f := newPluginFake(t)
+	refuse := func(digest string) {
+		f.refuse("DELETE /api/ingester-plugin-versions/"+digest, http.StatusConflict, `{"Error":"plugin is in use: the reason","Reason":"in_use"}`)
+	}
+	refuse(digestNew)
+	msg := mustFail(t, deletePluginVersion(), "Canary", "1.2.0")
+	if !strings.Contains(msg, "the reason") || !strings.Contains(msg, "--force deletes it anyway") {
+		t.Errorf("a version in use: %s", msg)
+	}
+	if strings.Contains(f.queries["DELETE /api/ingester-plugin-versions/"+digestNew], "force") {
+		t.Errorf("a delete was forced without being asked for: %s", f.queries["DELETE /api/ingester-plugin-versions/"+digestNew])
+	}
+	refuse(digestOld)   // the enabled version
+	refuse(digestOther) // its plugin's last version
+	for _, args := range [][]string{{"Canary", "1.1.0"}, {"Other", "1.2.0"}} {
+		if msg = mustFail(t, deletePluginVersion(), args...); strings.Contains(msg, "--force deletes") {
+			t.Errorf("%v: --force was suggested where it does nothing: %s", args, msg)
+		}
+	}
+	delete(f.failures, "DELETE /api/ingester-plugin-versions/"+digestNew)
+	mustRun(t, deletePluginVersion(), "--force", "Canary", "1.2.0")
+	if !strings.Contains(f.queries["DELETE /api/ingester-plugin-versions/"+digestNew], "force=true") {
+		t.Errorf("--force sent the query %q", f.queries["DELETE /api/ingester-plugin-versions/"+digestNew])
 	}
 }

@@ -471,8 +471,8 @@
 		{{- else }}
 		<button type="button" hx-post="/ui/plugins/enable?kind={{$kind | urlquery}}&amp;digest={{.Digest}}" hx-target="#detail"
 			hx-confirm="Make v{{.Version}} the version of {{$kind}} that ingesters run?">Enable</button>
-		<button class="danger" type="button" hx-post="/ui/plugins/delete-version?digest={{.Digest}}" hx-target="#detail"
-			hx-confirm="Delete v{{.Version}} of {{$kind}}?">Delete</button>
+		<button class="danger" type="button" hx-post="/ui/plugins/delete-version?digest={{.Digest}}{{if .Running}}&amp;force=true{{end}}" hx-target="#detail"
+			hx-confirm="{{if .Running}}{{.Running}} ingester(s) are still running v{{.Version}} of {{$kind}} and would stop its runners. Delete it anyway?{{else}}Delete v{{.Version}} of {{$kind}}?{{end}}">Delete</button>
 		{{- end }}
 	</span>
 	{{- end }}

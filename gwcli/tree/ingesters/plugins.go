@@ -40,6 +40,7 @@ const (
 	flagOfferAll    = "all"
 	flagOfferNone   = "none"
 	flagWithRunners = "with-runners"
+	flagForce       = "force"
 
 	unsignedNote = "it isn't signed, so only an ingester whose own configuration allows unsigned plugins runs it"
 )
@@ -604,21 +605,37 @@ func deletePluginVersion() action.Pair {
 	return scaffold.NewBasicAction("delete-version",
 		"delete a stored version of a plugin",
 		"Deletes one stored version. The enabled version can't be deleted: enable another or disable the plugin first. "+
-			"A plugin's last version can't be deleted either: delete the plugin.",
+			"A plugin's last version can't be deleted either: delete the plugin.\n"+
+			"A version that an ingester is still running, because it refused the version enabled since, is deleted only "+
+			"with --"+flagForce+". That ingester then loses the kind and stops its runners.",
 		func(fs *pflag.FlagSet) ([]scaffold.Result, tea.Cmd) {
 			v, err := resolvePluginVersion(fs.Arg(0), fs.Arg(1))
 			if err != nil {
 				return []scaffold.Result{failed("%v", err)}, nil
 			}
-			if err := connection.Client.DeleteIngesterPluginVersion(v.Digest); err != nil {
-				return []scaffold.Result{failed("%v", pluginErr(err, v.Digest, "plugin version"))}, nil
+			force, err := fs.GetBool(flagForce)
+			clilog.GetFlag(err)
+			if err := connection.Client.DeleteIngesterPluginVersion(v.Digest, force); err != nil {
+				msg := pluginErr(err, v.Digest, "plugin version").Error()
+				if pe, ok := client.AsIngesterPluginError(err); ok && pe.Reason == types.IngesterPluginInUse && !force && !v.Enabled {
+					// --force does nothing for a plugin's last version, so it isn't suggested for one
+					if byKind, verr := pluginVersions(); verr == nil && len(byKind[v.Kind]) > 1 {
+						msg += fmt.Sprintf(". `get %s` shows which ingesters; --%s deletes it anyway", clean(v.Kind), flagForce)
+					}
+				}
+				return []scaffold.Result{failed("%s", msg)}, nil
 			}
 			return []scaffold.Result{ok("deleted %s %s (digest: %s)", clean(v.Kind), clean(v.Version), v.Digest)}, nil
 		},
 		scaffold.BasicOptions{
 			CommonOptions: scaffold.CommonOptions{
-				Usage:        "delete-version " + ft.Mandatory("kind") + " " + ft.Mandatory("version"),
-				Example:      "delete-version ThinkstCanary 1.1.0",
+				Usage:   "delete-version " + ft.Optional("--"+flagForce) + " " + ft.Mandatory("kind") + " " + ft.Mandatory("version"),
+				Example: "delete-version ThinkstCanary 1.1.0",
+				AddtlFlags: func() *pflag.FlagSet {
+					fs := &pflag.FlagSet{}
+					fs.Bool(flagForce, false, "delete the version even if an ingester is still running it")
+					return fs
+				},
 				Requirements: adminOnly,
 			},
 			ValidateArgs: twoArgs,

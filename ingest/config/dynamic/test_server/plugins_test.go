@@ -555,3 +555,64 @@ func TestLastVersionCannotBeDeletedAroundTheRunnerRule(t *testing.T) {
 		t.Errorf("the runner was removed: %v", err)
 	}
 }
+
+// TestRemovePluginVersionInUse covers deleting a version an ingester is still running, which
+// is what one that refused an upgrade does.  Deleting it would have the server drop that
+// ingester's kind, so it is refused unless the caller insists.
+func TestRemovePluginVersionInUse(t *testing.T) {
+	h := newHarness(t)
+	v1 := h.upload(t, realPlugin(t, `canary`))
+	v2 := h.upload(t, reversion(t, realPlugin(t, `canary`), `1.0.0`, `1.1.0`))
+	v3 := h.upload(t, reversion(t, realPlugin(t, `canary`), `1.0.0`, `1.2.0`))
+	h.enable(t, v3, true)
+	report := func(id uuid.UUID, sts ...dynamic.PluginStatus) {
+		t.Helper()
+		if err := h.store.ReplacePluginReport(h.key(id), &dynamic.PluginReport{Engine: manifest.Engine, Plugins: sts}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := func(pv server.PluginVersion, state string) dynamic.PluginStatus {
+		return dynamic.PluginStatus{PluginInfo: pv.PluginInfo, State: state}
+	}
+	stuck := uuid.New()
+	report(stuck, st(v3, dynamic.PluginRefused), st(v1, dynamic.PluginLoaded))
+	// neither of these is running 1.1.0
+	report(uuid.New(), st(v2, dynamic.PluginRefused))
+	report(uuid.New(), st(v2, dynamic.PluginSuperseded))
+
+	err := server.RemovePluginVersion(h.store, v1.Digest, false)
+	if !errors.Is(err, server.ErrPluginInUse) || !strings.Contains(err.Error(), `1 ingester(s)`) || !strings.Contains(err.Error(), `1.0.0`) {
+		t.Fatalf("deleting a version an ingester is running: %v", err)
+	}
+	if _, err = h.store.PluginVersion(v1.Digest); err != nil {
+		t.Fatalf("a refused delete removed the version: %v", err)
+	}
+	if err = server.RemovePluginVersion(h.store, v2.Digest, false); err != nil {
+		t.Errorf("a version nobody runs could not be deleted: %v", err)
+	}
+	// the page says who is running it, and its button deletes knowing that
+	if _, panel := h.get(t, `/ui/plugins`); !strings.Contains(panel, v1.Digest+`&amp;force=true`) || !strings.Contains(panel, `1 ingester(s) are still running v1.0.0`) {
+		t.Errorf("the panel does not warn that a version is running:\n%s", panel)
+	}
+	if _, body, _ := h.post(t, `/ui/plugins/delete-version?digest=`+v1.Digest, nil); !refusedNote(body) {
+		t.Errorf("the page deleted a running version without being told to:\n%s", body)
+	}
+	// the enabled version is refused whatever is insisted on
+	if err = server.RemovePluginVersion(h.store, v3.Digest, true); !errors.Is(err, server.ErrPluginInUse) {
+		t.Errorf("force deleted the enabled version: %v", err)
+	}
+	if err = server.RemovePluginVersion(h.store, v1.Digest, true); err != nil {
+		t.Errorf("force did not delete a running version: %v", err)
+	}
+	// and so is the last one, with a reason force has nothing to do with
+	h.enable(t, server.PluginVersion{PluginInfo: dynamic.PluginInfo{Kind: canaryKind}}, true)
+	report(stuck, st(v3, dynamic.PluginLoaded))
+	for _, force := range []bool{false, true} {
+		if err = server.RemovePluginVersion(h.store, v3.Digest, force); !errors.Is(err, server.ErrPluginInUse) || !strings.Contains(err.Error(), `only version`) {
+			t.Errorf("deleting the last version with force %v: %v", force, err)
+		}
+	}
+	if err = server.RemovePluginVersion(h.store, v1.Digest, true); !errors.Is(err, server.ErrNotFound) {
+		t.Errorf("deleting a version that is not stored: %v, want ErrNotFound", err)
+	}
+}

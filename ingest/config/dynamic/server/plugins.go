@@ -167,7 +167,8 @@ type PluginStore interface {
 	// a rule of its own about the runners that depend on it, see RemovePlugin.  Taking
 	// the last version away here would be a way round that rule, so the only way to
 	// remove a plugin is to delete the plugin.  ErrNotFound when the digest is not
-	// stored.
+	// stored.  It does not look at which ingesters run the version, see
+	// RemovePluginVersion.
 	DeletePluginVersion(digest string) error
 
 	// Plugins is every plugin's record, and Plugin is one by kind or ErrNotFound.
@@ -549,6 +550,62 @@ func (a *API) vetPluginKinds(credential uuid.UUID, kinds []dynamic.RunnerDefinit
 		kept = append(kept, PluginPrototype(pv))
 	}
 	return kept, dropped, nil
+}
+
+// RunningPluginVersion is the ingester records that say they are running one version of a
+// plugin, by its digest.  It is what each said when it last registered, connected or not.
+func RunningPluginVersion(ps PluginStore, digest string) (keys []IngesterKey, err error) {
+	rows, err := ps.PluginReports()
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if slices.ContainsFunc(row.Report.Plugins, func(st dynamic.PluginStatus) bool {
+			return st.Digest == digest && st.State == dynamic.PluginLoaded
+		}) {
+			keys = append(keys, row.Key())
+		}
+	}
+	return
+}
+
+// RemovePluginVersion deletes one stored version for a management interface.
+//
+// A version that is not the enabled one can still be running: an ingester that refused
+// the version enabled after it, or has not polled since, goes on with the one it had.
+// This server holds an ingester to the versions it stores, see vetPluginKinds, so taking
+// that version away has the ingester lose the kind and stop the kind's runners.  It is
+// refused with ErrPluginInUse while any ingester reports running it.
+//
+// force deletes it all the same.  An ingester that has gone for good goes on being
+// counted by its last report, and must not hold a version for ever.  force changes
+// nothing about the enabled version or a plugin's last one, which PluginStore refuses.
+func RemovePluginVersion(ps PluginStore, digest string, force bool) error {
+	pv, err := ps.PluginVersion(digest)
+	if err != nil {
+		return err
+	}
+	p, err := ps.Plugin(pv.Kind)
+	if err != nil {
+		return err
+	}
+	versions, err := ps.PluginVersions()
+	if err != nil {
+		return err
+	}
+	last := !slices.ContainsFunc(versions, func(v PluginVersion) bool { return v.Kind == pv.Kind && v.Digest != digest })
+	// the two refusals force cannot lift are the store's to word, and come first so that
+	// nobody is told of an override that would not help
+	if !force && !last && p.Enabled != digest {
+		running, err := RunningPluginVersion(ps, digest)
+		if err != nil {
+			return err
+		} else if len(running) > 0 {
+			return fmt.Errorf("%w: %d ingester(s) are running version %s of %s and would stop its runners",
+				ErrPluginInUse, len(running), pv.Version, pv.Kind)
+		}
+	}
+	return ps.DeletePluginVersion(digest)
 }
 
 // RemovePlugin deletes a plugin and its versions for a management interface.

@@ -63,7 +63,7 @@ func TestIngesterPluginRoutes(t *testing.T) {
 			`GET /api/ingester-plugin-versions/` + testDigest + `/manifest`},
 		{"download", `x`, func(c *Client) error { _, err := c.DownloadIngesterPluginVersion(testDigest); return err },
 			`GET /api/ingester-plugin-versions/` + testDigest + `/content`},
-		{"delete version", ``, func(c *Client) error { return c.DeleteIngesterPluginVersion(testDigest) },
+		{"delete version", ``, func(c *Client) error { return c.DeleteIngesterPluginVersion(testDigest, false) },
 			`DELETE /api/ingester-plugin-versions/` + testDigest},
 	}
 	for _, tt := range tests {
@@ -90,17 +90,23 @@ func TestIngesterPluginRoutes(t *testing.T) {
 	}
 }
 
-// Without delete_runners the server refuses to strand runners, so it is sent only when it was asked for.
-func TestDeleteIngesterPluginRunners(t *testing.T) {
-	for _, withRunners := range []bool{false, true} {
-		var query string
+// Both overrides delete something the server would otherwise protect, so each is sent only when it was asked for.
+func TestIngesterPluginDeleteOverrides(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		queries := map[string]string{}
 		mux := http.NewServeMux()
-		mux.HandleFunc("DELETE /api/ingester-plugins/Canary", func(_ http.ResponseWriter, r *http.Request) { query = r.URL.RawQuery })
-		if err := newTestClient(t, mux).DeleteIngesterPlugin("Canary", withRunners); err != nil {
+		mux.HandleFunc("/", func(_ http.ResponseWriter, r *http.Request) { queries[r.URL.Path] = r.URL.RawQuery })
+		c := newTestClient(t, mux)
+		if err := errors.Join(c.DeleteIngesterPlugin("Canary", on), c.DeleteIngesterPluginVersion(testDigest, on)); err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Contains(query, "delete_runners=true"); got != withRunners {
-			t.Errorf("deleteRunners %v sent the query %q", withRunners, query)
+		for path, param := range map[string]string{
+			"/api/ingester-plugins/Canary":                "delete_runners=true",
+			"/api/ingester-plugin-versions/" + testDigest: "force=true",
+		} {
+			if got := strings.Contains(queries[path], param); got != on {
+				t.Errorf("override %v sent %s the query %q", on, path, queries[path])
+			}
 		}
 	}
 }
@@ -181,7 +187,7 @@ func TestIngesterPluginIDs(t *testing.T) {
 		"get version":    func() error { _, err := c.GetIngesterPluginVersion(""); return err },
 		"get manifest":   func() error { _, err := c.GetIngesterPluginManifest(""); return err },
 		"download":       func() error { _, err := c.DownloadIngesterPluginVersion(""); return err },
-		"delete version": func() error { return c.DeleteIngesterPluginVersion("") },
+		"delete version": func() error { return c.DeleteIngesterPluginVersion("", true) },
 	} {
 		if err := do(); !errors.Is(err, ErrEmptyID) {
 			t.Errorf("%s with no ID: %v, want ErrEmptyID", name, err)

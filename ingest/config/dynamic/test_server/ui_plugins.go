@@ -34,6 +34,7 @@ type pluginVersionView struct {
 	KeyID    string
 	KeyShort string
 	Enabled  bool
+	Running  int // ingesters that say they are running this version
 }
 
 // pluginReportView is what one ingester said about a plugin.
@@ -83,7 +84,13 @@ func (u *UI) plugins(w http.ResponseWriter, r *http.Request) {
 			if v.Kind != p.Kind {
 				continue
 			}
+			running, rerr := server.RunningPluginVersion(u.store, v.Digest)
+			if rerr != nil {
+				u.fail(w, rerr)
+				return
+			}
 			pv.Versions = append(pv.Versions, pluginVersionView{
+				Running: len(running),
 				Version: v.Version, Digest: v.Digest, Short: short(v.Digest, 12), Size: v.Size,
 				KeyID: v.KeyID, KeyShort: short(v.KeyID, 12), Enabled: v.Digest == p.Enabled,
 			})
@@ -254,9 +261,12 @@ func (u *UI) pluginOffer(w http.ResponseWriter, r *http.Request) {
 	u.pluginChanged(w, "Changed who %s is offered to.", kind)
 }
 
-// pluginDeleteVersion removes one stored version that is not the enabled one.
+// pluginDeleteVersion removes one stored version that is not the enabled one.  One that an
+// ingester is still running is refused unless the request says to delete it anyway, see
+// server.RemovePluginVersion.
 func (u *UI) pluginDeleteVersion(w http.ResponseWriter, r *http.Request) {
-	if err := u.store.DeletePluginVersion(r.URL.Query().Get(`digest`)); err != nil {
+	q := r.URL.Query()
+	if err := server.RemovePluginVersion(u.store, q.Get(`digest`), q.Get(`force`) == `true`); err != nil {
 		u.fail(w, err)
 		return
 	}

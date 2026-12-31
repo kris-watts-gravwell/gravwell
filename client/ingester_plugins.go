@@ -162,10 +162,15 @@ func (c *Client) ingesterPluginBytes(format, digest string) ([]byte, error) {
 
 // DeleteIngesterPluginVersion deletes one stored version.
 // The enabled version is refused, and so is a plugin's last version: delete the plugin instead.
-func (c *Client) DeleteIngesterPluginVersion(digest string) error {
+// A version that an ingester still runs is refused unless force is true: deleting it stops that ingester's runners of the kind.
+func (c *Client) DeleteIngesterPluginVersion(digest string, force bool) error {
 	u, err := idURL(INGESTER_PLUGIN_VERSIONS_DIGEST_URL, digest)
 	if err != nil {
 		return err
 	}
-	return c.delete(u)
+	var params []urlParam
+	if force {
+		params = append(params, urlParam{queryparams.Force, "true"})
+	}
+	return c.delete(u, params...)
 }

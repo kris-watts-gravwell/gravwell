@@ -52,8 +52,8 @@ type fakeAPI struct {
 	failures map[string]int
 	refusals map[string]string // the body of a failure, where a test cares what it says
 	seen     []request
-	// lastQuery is the query string of the latest call
-	lastQuery string
+	// queries is the query string of the latest call to each route
+	queries map[string]string
 }
 
 // on registers the answer to one route, given as "METHOD /path".
@@ -70,8 +70,9 @@ func (f *fakeAPI) refuse(route string, status int, body string) {
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	req := request{method: r.Method, path: r.URL.EscapedPath(), body: string(body)}
-	f.seen, f.lastQuery = append(f.seen, req), r.URL.RawQuery
+	f.seen = append(f.seen, req)
 	route := req.method + " " + req.path
+	f.queries[route] = r.URL.RawQuery
 	if status, ok := f.failures[route]; ok {
 		w.WriteHeader(status)
 		if body, ok := f.refusals[route]; ok {
@@ -146,7 +147,7 @@ func newFake(t *testing.T) *fakeAPI {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeAPI{t: t, answers: map[string]string{}, failures: map[string]int{}, refusals: map[string]string{}}
+	f := &fakeAPI{t: t, answers: map[string]string{}, failures: map[string]int{}, refusals: map[string]string{}, queries: map[string]string{}}
 	srv := http.Server{Handler: f}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })

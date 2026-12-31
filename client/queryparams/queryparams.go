@@ -20,6 +20,9 @@ const (
 	// DeleteRunners also deletes the runners that depend on an ingester plugin being deleted (bool).
 	// Used by DELETE /api/ingester-plugins/{kind}.
 	DeleteRunners string = "delete_runners"
+	// Force deletes an ingester plugin version even though an ingester is still running it (bool).
+	// Used by DELETE /api/ingester-plugin-versions/{digest}.
+	Force string = "force"
 	// Tag is the tag whose auto-extractor to resolve (string).
 	// Used by /api/resolve/auto-extractor.
 	Tag string = "tag"
