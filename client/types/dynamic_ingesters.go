@@ -113,6 +113,9 @@ type DynamicIngesterRegistration struct {
 	Connected    bool
 	LastSeen     time.Time
 	Tasked       int
+	// PluginReport is what the ingester says about delivered plugins.
+	// It is nil if the ingester doesn't take them, which only its own configuration can turn on.
+	PluginReport *IngesterPluginReport
 }
 
 // DynamicIngesterListResponse is one page of dynamic ingesters.
@@ -266,6 +269,16 @@ type IngesterKind struct {
 	Singleton    bool
 	Metadata     IngesterKindMetadata
 	Variables    []IngesterConfigVariable
+	// Plugin is the delivered plugin version that describes the kind on this credential.
+	// It is nil if a plugin compiled into the ingester describes it.
+	Plugin *IngesterKindPlugin
+}
+
+// IngesterKindPlugin names the delivered plugin version that a kind comes from.
+type IngesterKindPlugin struct {
+	PluginID string
+	Version  string
+	Digest   string
 }
 
 // IngesterKindListResponse is one page of kinds.

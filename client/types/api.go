@@ -349,6 +349,11 @@ type GUISettings struct {
 	MaxResourceSize    uint64 // the largest resource you're allowed to make
 	MaxJsonRequestSize uint64 // the largest object you're allowed to send in a JSON request body
 
+	IngesterPlugins bool // set to true if this webserver stores ingester plugins and delivers them to ingesters
+	// the largest ingester plugin you're allowed to upload: a limit on the archive, and separately on its unpacked files.
+	// It means nothing while IngesterPlugins is false.
+	MaxIngesterPluginSize uint64
+
 	IngestAllowed bool // set to true if the user is allowed to use the ingest APIs
 	NonCommercial bool // set to true if the license is a non-commercial license
 }

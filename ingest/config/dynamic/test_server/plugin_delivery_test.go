@@ -11,6 +11,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/gravwell/gravwell/v4/hosted/jsplugin/bundle"
 	"github.com/gravwell/gravwell/v4/hosted/jsplugin/delivery"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/rpc"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/server"
 )
 
@@ -358,5 +360,105 @@ func TestVersionDecidesBetweenCompiledAndDelivered(t *testing.T) {
 	kinds, _ := h.store.IngesterKinds(h.key(older.id))
 	if len(kinds) != 1 || kinds[0].Metadata == nil || kinds[0].Metadata.Description != `compiled in, 0.5.0` {
 		t.Errorf("after the plugin went the older build is registered as %+v", kinds)
+	}
+}
+
+// TestARefusedUpgradeKeepsRunnersGoing enables a version the ingester will not run.  The
+// version it has stays registered, its runner stays configured, and the webserver is told
+// both what was refused and what is running.
+func TestARefusedUpgradeKeepsRunnersGoing(t *testing.T) {
+	h := newHarness(t)
+	pkg, pub := signedPlugin(t, `canary`)
+	v1 := h.upload(t, pkg)
+	h.enable(t, v1, true)
+	pi := newPluginIngester(t, h, bundle.Trust{Keys: []bundle.PublicKey{pub}}, nil)
+	waitFor(t, `the first version to be registered`, func() bool { return pi.registered(t, h)[canaryKind] == v1.Digest })
+	rd := canaryRunner(h, `prod`, pi.id)
+	if err := h.store.PutRunner(rd); err != nil {
+		t.Fatal(err)
+	}
+	h.api().Push(rd)
+	waitFor(t, `the runner's configuration to be written`, func() bool { return len(confFiles(t, pi.storage)) == 1 })
+
+	v2 := h.upload(t, reversion(t, realPlugin(t, `canary`), `1.0.0`, `1.1.0`)) // not signed
+	h.enable(t, v2, true)
+	h.api().Refresh(nil)
+	states := func() map[string]string {
+		out := map[string]string{}
+		st, _ := pi.report(t, h)
+		for _, s := range st {
+			out[s.Digest] = s.State
+		}
+		return out
+	}
+	waitFor(t, `the refusal to be reported`, func() bool { return states()[v2.Digest] == dynamic.PluginRefused })
+	if got := states(); got[v1.Digest] != dynamic.PluginLoaded {
+		t.Errorf("the version still running is not reported as loaded: %v", got)
+	}
+	if got := pi.registered(t, h)[canaryKind]; got != v1.Digest {
+		t.Errorf("after refusing an upgrade the kind is registered from %q, want the version it had", got)
+	}
+	// a poll later, so that a runner about to be taken away has been
+	h.api().Refresh(nil)
+	waitFor(t, `the runner to be reported on again`, func() bool {
+		rows, _ := h.store.RunnerStatuses(rd.UUID)
+		return len(rows) == 1 && rows[0].OK()
+	})
+	if n := len(confFiles(t, pi.storage)); n != 1 {
+		t.Errorf("refusing an upgrade left %d runner configurations, want the one that was running", n)
+	}
+}
+
+// TestWebserverWithoutPluginsLeavesTheCompiledInKind covers an ingester that kept a plugin
+// from before and now talks to a webserver that holds none, which is a supported way to run
+// one.  The plugin stood in for a compiled-in kind of a lower version.  Nothing offers it any
+// more, so the compiled-in kind has to come back: if the ingester went on declaring the
+// plugin the webserver would drop the claim, and the kind would be gone altogether.
+func TestWebserverWithoutPluginsLeavesTheCompiledInKind(t *testing.T) {
+	creds, err := NewCredentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ident, err := creds.Authority().IssueServer(uuid.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore()
+	api := server.NewAPI(store, nil, server.WithCredentials(creds)) // no plugin store
+	mux, err := api.Mux()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsrv, err := rpc.NewServer(rpc.ServerConfig{Identity: ident, VerifyPeer: api.VerifyPeer, Handlers: mux, OnSession: api.OnSession, AuthRateWindow: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(rsrv)
+	t.Cleanup(ts.Close)
+	h := &harness{ts: ts, store: store, theAPI: api, creds: creds, cred: newCred(t, creds, `default`)}
+
+	pkg := realPlugin(t, `canary`)
+	trust := bundle.Trust{AllowUnsigned: true}
+	pi := newPluginIngester(t, h, trust, func(m dynamic.Manager) {
+		if err := m.RegisterKind(canaryKind, true, nativeCanaryOld{}); err != nil {
+			t.Fatal(err)
+		}
+		// what an earlier run, against a webserver that did hold plugins, left behind
+		dir := filepath.Join(m.(*dynamic.DynamicConfigManager).Storage, `plugins`)
+		l, err := delivery.NewLoader(delivery.Options{Dir: dir, Trust: trust})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pv := dynamic.PluginInfo{Kind: canaryKind, ID: `thinkst.ingesters.gravwell.io`, Version: `1.0.0`, Digest: pkg.Digest()}
+		if kinds, st := l.Sync([]dynamic.PluginInfo{pv}, func(string) (dynamic.PluginPackage, error) { return pkg.Wire(), nil }); len(kinds) != 1 {
+			t.Fatalf("the plugin was not kept to begin with: %+v", st)
+		}
+	})
+	waitFor(t, `the compiled-in kind to be registered`, func() bool {
+		digest, has := pi.registered(t, h)[canaryKind]
+		return has && digest == ``
+	})
+	if _, ok := pi.loader.Plugin(canaryKind); ok {
+		t.Error("the ingester still runs a plugin no webserver offers it")
 	}
 }

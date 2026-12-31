@@ -238,7 +238,7 @@ func TestListPoolsAndClasses(t *testing.T) {
 
 func TestKinds(t *testing.T) {
 	f := newFake(t)
-	kind := `{"Kind":"Okta","CredentialID":"` + credA + `","Singleton":true,"Metadata":{"Description":` + jsonOf("Collects the Okta system log."+esc) + `,
+	kind := `{"Kind":"Okta","CredentialID":"` + credA + `","Plugin":{"PluginID":"okta.example.com","Version":"1.2.0","Digest":"ab"},"Singleton":true,"Metadata":{"Description":` + jsonOf("Collects the Okta system log."+esc) + `,
 		"Documentation":[{"Name":"Hosted ingesters","Link":"https://docs.gravwell.io/ingesters/hosted.html"}],"Icon":"<svg/>","Version":"1.2.0"},
 		"Variables":[
 		{"Name":"Domain","Type":"string","Description":` + jsonOf("The Okta domain."+esc) + `,"Enum":[],"Metadata":{},"Required":true,"RequiredNow":true,"RequiredWhen":null,"Value":""},
@@ -254,7 +254,7 @@ func TestKinds(t *testing.T) {
 
 	// a kind is listed once for each credential, each row saying whose it is
 	out := mustRun(t, listKinds(), "--csv", "--all-columns")
-	for _, want := range []string{"Okta", "1.2.0", "Domain", "Collects the Okta system log.", "edge-hosts", credA, "branch", credB, "0.9.0"} {
+	for _, want := range []string{"Okta", "1.2.0", "Domain", "Collects the Okta system log.", "edge-hosts", credA, "branch", credB, "0.9.0", "delivered", "compiled-in"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the list lacks %q:\n%s", want, out)
 		}
@@ -341,6 +341,9 @@ func TestEveryCommandIsAdminOnly(t *testing.T) {
 		"ingesters credentials rename", "ingesters credentials regenerate", "ingesters credentials revoke",
 		"ingesters credentials delete",
 		"ingesters kinds list", "ingesters kinds get",
+		"ingesters plugins list", "ingesters plugins get", "ingesters plugins manifest", "ingesters plugins upload",
+		"ingesters plugins enable", "ingesters plugins disable", "ingesters plugins offer",
+		"ingesters plugins delete-version", "ingesters plugins delete",
 		"ingesters pools list", "ingesters pools set",
 		"ingesters runners list", "ingesters runners get", "ingesters runners create", "ingesters runners update",
 		"ingesters runners delete",

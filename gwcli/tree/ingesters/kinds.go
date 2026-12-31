@@ -47,10 +47,19 @@ type kindRow struct {
 	Credential   string
 	CredentialID string
 	Singleton    bool
+	Source       string
 	Version      string
 	Variables    int
 	Required     []string
 	Description  string
+}
+
+// kindSource says whether a kind is described by a delivered plugin or by one compiled into the ingester.
+func kindSource(k types.IngesterKind) string {
+	if k.Plugin != nil {
+		return "delivered"
+	}
+	return "compiled-in"
 }
 
 func toKindRow(k types.IngesterKind, names map[string]string) kindRow {
@@ -59,6 +68,7 @@ func toKindRow(k types.IngesterKind, names map[string]string) kindRow {
 		Credential:   clean(names[k.CredentialID]),
 		CredentialID: clean(k.CredentialID),
 		Singleton:    k.Singleton,
+		Source:       kindSource(k),
 		Version:      clean(k.Metadata.Version),
 		Variables:    len(k.Variables),
 		Required:     []string{},
@@ -112,7 +122,7 @@ func listKinds() action.Pair {
 				},
 				Requirements: adminOnly,
 			},
-			DefaultColumns:    []string{"Kind", "Credential", "Singleton", "Version", "Variables", "Required"},
+			DefaultColumns:    []string{"Kind", "Credential", "Singleton", "Source", "Version", "Variables", "Required"},
 			QueryOptionsFlags: limitOnly,
 			EmptyMessage:      "no ingester has registered a kind",
 		})
@@ -311,6 +321,7 @@ func prettyKind(k types.IngesterKind, cred types.IngesterCredential) string {
 			"Kind", clean(k.Kind),
 			"Credential", withName(cred.ID, map[string]string{cred.ID: cred.Name}),
 			"Singleton", yesNo(k.Singleton),
+			"Source", kindSource(k)+" plugin",
 			"Version", clean(k.Metadata.Version),
 			"Description", clean(k.Metadata.Description),
 		)},

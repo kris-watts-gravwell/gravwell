@@ -370,11 +370,11 @@ func TestPluginKindIsDescribedByTheStoredManifest(t *testing.T) {
 	}
 }
 
-// TestServerWithoutPluginsRefusesThem covers a server that was given no plugin store.  It
-// has nothing to check a plugin kind against, so it keeps none, and it says so when asked
-// for plugins rather than answering with an empty list an ingester might take as "delete
-// what you hold".
-func TestServerWithoutPluginsRefusesThem(t *testing.T) {
+// TestServerWithoutPluginsOffersNone covers a server that was given no plugin store.  It
+// has nothing to check a plugin kind against, so it keeps none, and it offers none: an
+// empty list, which has an ingester let go of any it kept from before rather than go on
+// declaring a kind this server will drop.
+func TestServerWithoutPluginsOffersNone(t *testing.T) {
 	ra := newRigAuth(t)
 	store := NewStore()
 	api := server.NewAPI(store, nil)
@@ -382,8 +382,8 @@ func TestServerWithoutPluginsRefusesThem(t *testing.T) {
 
 	var list dynamic.PluginList
 	err := rpcCall(t, sess, dynamic.MethodListPlugins, canRun, &list)
-	if err == nil || !strings.Contains(err.Error(), server.ErrNoPlugins.Error()) {
-		t.Errorf("listPlugins on a server without plugins answered %v", err)
+	if err != nil || len(list.Plugins) != 0 {
+		t.Errorf("listPlugins on a server without plugins answered %+v, %v", list, err)
 	}
 	err = rpcCall(t, sess, dynamic.MethodGetPlugin, dynamic.GetPluginRequest{Digest: strings.Repeat(`a`, 64)}, nil)
 	if err == nil || !strings.Contains(err.Error(), server.ErrNoPlugins.Error()) {

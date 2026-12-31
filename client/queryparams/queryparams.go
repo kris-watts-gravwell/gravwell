@@ -17,6 +17,9 @@ const (
 	// AllVersions includes every version of each kit, even those that have been superseded.
 	// Used by /api/list/remote-kits.
 	AllVersions string = "all_versions"
+	// DeleteRunners also deletes the runners that depend on an ingester plugin being deleted (bool).
+	// Used by DELETE /api/ingester-plugins/{kind}.
+	DeleteRunners string = "delete_runners"
 	// Tag is the tag whose auto-extractor to resolve (string).
 	// Used by /api/resolve/auto-extractor.
 	Tag string = "tag"

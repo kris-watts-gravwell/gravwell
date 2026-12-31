@@ -45,8 +45,8 @@ var (
 	ErrPluginConflict = errors.New("plugin conflicts with one that is stored")
 	// ErrPluginInUse refuses removing something that is still relied on.
 	ErrPluginInUse = errors.New("plugin is in use")
-	// ErrNoPlugins is the answer of a server that holds no plugins to a method that asks
-	// for one.
+	// ErrNoPlugins is the answer of a server that holds no plugins to a request for one.
+	// Asked which plugins it offers, such a server answers with an empty list.
 	ErrNoPlugins = errors.New("this server does not hold plugins")
 )
 
@@ -134,8 +134,8 @@ func (r PluginReportRow) Key() IngesterKey {
 }
 
 // PluginStore is what a server needs persisted to hold delivered plugins and hand them
-// out.  It is separate from Store and optional: a server given none refuses the two
-// methods ingesters fetch plugins with, and everything else carries on.
+// out.  It is separate from Store and optional: a server given none offers ingesters no
+// plugins, and everything else carries on.
 //
 // TestPluginStore in this package is the contract.  The rules about what may be stored are
 // CheckPluginVersion's, so that two backends cannot disagree about them.
@@ -400,7 +400,7 @@ func EnabledFor(ps PluginStore, kind string, credential uuid.UUID) (*PluginVersi
 
 // WithPlugins gives the API a plugin store, which is what lets it answer the two methods
 // ingesters fetch plugins with and hold a plugin kind's registration to the stored
-// manifest.  Without one those methods are refused and an ingester sees no plugins.
+// manifest.  Without one ingesters are offered no plugins.
 func WithPlugins(ps PluginStore) Option {
 	return func(a *API) { a.plugins = ps }
 }
@@ -416,7 +416,11 @@ func (a *API) listPlugins(ctx context.Context, params json.RawMessage) (any, err
 		return nil, err
 	}
 	if a.plugins == nil {
-		return nil, ErrNoPlugins
+		// none are offered, and that is an answer rather than a refusal.  This server
+		// drops every kind that claims to be run from a plugin, see vetPluginKinds, so an
+		// ingester that went on running one it kept from before would lose the kind
+		// altogether, along with any compiled-in kind the plugin stands in for.
+		return dynamic.PluginList{}, nil
 	}
 	var req dynamic.ListPluginsRequest
 	if len(params) > 0 {

@@ -231,6 +231,12 @@ func status(want dynamic.PluginInfo, ld Loaded, err error) dynamic.PluginStatus 
 // dynamic.PluginLoader.  A plugin already kept from an earlier Sync is read from disk and
 // checked again rather than fetched; one that is not, or that no longer checks out, is
 // fetched.  What is no longer wanted is removed from disk.
+//
+// A version that is refused, or that could not be fetched, does not take the version
+// before it down with it.  While the kind is still offered, the version already loaded
+// goes on being run and is reported as loaded beside the refusal.  It passed every check
+// itself, and the alternative is that one upload signed with the wrong key, or one failed
+// fetch, stops every runner of the kind.
 func (l *Loader) Sync(wanted []dynamic.PluginInfo, fetch func(digest string) (dynamic.PluginPackage, error)) (kinds []dynamic.PluginKind, statuses []dynamic.PluginStatus) {
 	l.mtx.Lock()
 	defer l.mtx.Unlock()
@@ -248,11 +254,26 @@ func (l *Loader) Sync(wanted []dynamic.PluginInfo, fetch func(digest string) (dy
 		if err == nil {
 			pk, err = l.kind(ld)
 		}
-		statuses = append(statuses, status(want, ld, err))
 		if err != nil {
-			continue
+			old, running := l.loaded[want.Kind]
+			_, taken := next[want.Kind]
+			oldKind, kerr := dynamic.PluginKind{}, error(nil)
+			if running && !taken {
+				oldKind, kerr = l.kind(old)
+			}
+			if !running || taken || kerr != nil {
+				statuses = append(statuses, status(want, ld, err))
+				continue
+			}
+			// the version that was wanted may be the one that is running, with only its
+			// file or the webserver out of reach: then there is nothing to report refused
+			if old.Info.Digest != want.Digest {
+				statuses = append(statuses, status(want, ld, err))
+			}
+			ld, pk, err = old, oldKind, nil
 		}
-		next[want.Kind], keep[want.Digest] = ld, true
+		statuses = append(statuses, status(ld.Info, ld, nil))
+		next[want.Kind], keep[ld.Info.Digest] = ld, true
 		kinds = append(kinds, pk)
 	}
 	l.loaded = next

@@ -50,7 +50,10 @@ type fakeAPI struct {
 	t        *testing.T
 	answers  map[string]string
 	failures map[string]int
+	refusals map[string]string // the body of a failure, where a test cares what it says
 	seen     []request
+	// lastQuery is the query string of the latest call
+	lastQuery string
 }
 
 // on registers the answer to one route, given as "METHOD /path".
@@ -59,13 +62,22 @@ func (f *fakeAPI) on(route, answer string) { f.answers[route] = answer }
 // fail makes one route answer with an error status.
 func (f *fakeAPI) fail(route string, status int) { f.failures[route] = status }
 
+// refuse makes one route answer with an error status and the given body.
+func (f *fakeAPI) refuse(route string, status int, body string) {
+	f.failures[route], f.refusals[route] = status, body
+}
+
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	req := request{method: r.Method, path: r.URL.EscapedPath(), body: string(body)}
-	f.seen = append(f.seen, req)
+	f.seen, f.lastQuery = append(f.seen, req), r.URL.RawQuery
 	route := req.method + " " + req.path
 	if status, ok := f.failures[route]; ok {
 		w.WriteHeader(status)
+		if body, ok := f.refusals[route]; ok {
+			io.WriteString(w, body)
+			return
+		}
 		io.WriteString(w, `{"Error":"the server said no"}`)
 		return
 	}
@@ -134,7 +146,7 @@ func newFake(t *testing.T) *fakeAPI {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeAPI{t: t, answers: map[string]string{}, failures: map[string]int{}}
+	f := &fakeAPI{t: t, answers: map[string]string{}, failures: map[string]int{}, refusals: map[string]string{}}
 	srv := http.Server{Handler: f}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })

@@ -33,7 +33,7 @@ func NewNav() *cobra.Command {
 		use   string = "ingesters"
 		short string = "manage dynamically configured ingesters"
 		long  string = "Manage the ingesters that take their configuration from Gravwell: the ingesters themselves, " +
-			"the credentials they connect with, the kinds of configuration they offer, their pools, " +
+			"the credentials they connect with, the kinds of configuration they offer, the plugins they are sent, their pools, " +
 			"and the runners (saved configurations) they are given.\n" +
 			"For ingest statistics, see `systems ingesters`."
 	)
@@ -41,6 +41,7 @@ func NewNav() *cobra.Command {
 		[]*cobra.Command{
 			newCredentialsNav(),
 			newKindsNav(),
+			newPluginsNav(),
 			newPoolsNav(),
 			newRunnersNav(),
 		},

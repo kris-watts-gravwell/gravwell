@@ -65,7 +65,9 @@ type PluginLoader interface {
 	// configuration: fetch returns bytes from a webserver and none of them are believed.
 	//
 	// kinds are the plugins that are ready to run.  statuses has one entry for every
-	// plugin in wanted, loaded or refused with the reason.
+	// plugin in wanted, loaded or refused with the reason.  A loader that refuses a new
+	// version of a plugin it is already running keeps the version it has, and reports
+	// that one as loaded as well.
 	Sync(wanted []PluginInfo, fetch func(digest string) (PluginPackage, error)) (kinds []PluginKind, statuses []PluginStatus)
 
 	// Cached is Sync with nobody to ask: what the last Sync left the loader holding,

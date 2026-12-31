@@ -181,6 +181,18 @@ func getIngesters() action.Pair {
 
 const prettyWidth = 78
 
+// prettyPluginReport sums up what an ingester says about delivered plugins. `plugins get` has the detail.
+func prettyPluginReport(r *types.IngesterPluginReport) string {
+	if r == nil {
+		return stylesheet.Cur.TertiaryText.Render("(doesn't take delivered plugins)")
+	}
+	out := make([]string, len(r.Plugins))
+	for i, st := range r.Plugins {
+		out[i] = st.Kind + " " + st.Version + " " + st.State
+	}
+	return orNone(out)
+}
+
 func prettyIngester(di types.DynamicIngester, names map[string]string) string {
 	const w = 12
 	secs := []section{{
@@ -204,6 +216,7 @@ func prettyIngester(di types.DynamicIngester, names map[string]string) string {
 				"Credential", withName(reg.CredentialID, names),
 				"Class", class,
 				"Kinds", orNone(reg.Kinds),
+				"Plugins", prettyPluginReport(reg.PluginReport),
 				"Connected", yesNo(reg.Connected),
 				"Last seen", fmtTime(reg.LastSeen, "never"),
 				"Tasked", fmt.Sprintf("%d runner(s)", reg.Tasked),
