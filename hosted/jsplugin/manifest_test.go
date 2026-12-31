@@ -68,6 +68,11 @@ func TestManifestValidation(t *testing.T) {
 	}
 	for name, mod := range map[string]func(map[string]any){
 		"unknown member": set("alowedHosts", []string{"*"}),
+		// a version is compared as three 32 bit numbers, one that does not fit is refused
+		// rather than compared as no version
+		"version part too large": set("version", "4294967296.0.0"),
+		"version with a prefix":  set("version", "v1.0.0"),
+		"version of two parts":   set("version", "1.0"),
 		// every plugin is a singleton, so there is no member to say so, or to say otherwise
 		"singleton true":         set("singleton", true),
 		"singleton false":        set("singleton", false),

@@ -33,6 +33,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/gravwell/gravwell/v4/client/types"
 	"github.com/gravwell/gravwell/v4/ingest"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
 	"github.com/gravwell/gravwell/v4/ingesters/version"
@@ -289,6 +290,13 @@ func (m *Manifest) validate() (err error) {
 	}
 	if _, err = version.Parse(m.Version); err != nil {
 		return fmt.Errorf("version %q: %w", m.Version, err)
+	}
+	// The version is what decides between this plugin and a compiled-in one of the same
+	// kind, and between two versions of itself, and those comparisons are made on the
+	// form the dynamic configuration system carries a version in.  A version that form
+	// cannot hold, a part too large for it, would compare as no version at all.
+	if _, err = types.ParseCanonicalVersion(m.Version); err != nil {
+		return fmt.Errorf("version %q: each part has to fit in 32 bits", m.Version)
 	}
 	if !shaRx.MatchString(m.SHA256) {
 		return errors.New("sha256 must be 64 lower case hex digits")
