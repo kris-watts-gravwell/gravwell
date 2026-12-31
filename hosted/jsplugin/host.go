@@ -175,7 +175,7 @@ func (h *Host) NewJob(ctx context.Context, p *Plugin, cfg *Config, name string, 
 		return nil, errors.New("nil plugin")
 	} else if cfg == nil {
 		return nil, errors.New("nil config")
-	} else if cfg.manifest.digest != p.Manifest.digest {
+	} else if cfg.manifest.Digest() != p.Manifest.Digest() {
 		return nil, errors.New("config was built against a different manifest")
 	} else if name == `` {
 		return nil, errors.New("missing instance name")

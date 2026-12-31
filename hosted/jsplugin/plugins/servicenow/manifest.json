@@ -4,7 +4,6 @@
   "id": "servicenow.ingesters.gravwell.io",
   "version": "1.0.0",
   "description": "Polls a ServiceNow instance's Table API and REST collections for audit, platform, ITSM, CMDB and other product records.",
-  "singleton": true,
   "sha256": "a23230d53b2cd9a5d0d81ec6cb2323c42726e8e95ac89f5cbac07875246b7ad4",
   "streams": [
     "audit", "audit-relations", "system", "transactions", "email", "users", "groups",

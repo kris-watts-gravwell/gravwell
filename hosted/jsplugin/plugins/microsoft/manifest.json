@@ -4,7 +4,6 @@
   "id": "microsoft.ingesters.gravwell.io",
   "version": "1.0.0",
   "description": "Polls Microsoft Graph, Azure Resource Manager and Microsoft Defender APIs for sign-ins, audit logs, alerts, incidents, activity logs, advanced hunting tables and inventory, with one Entra app registration.",
-  "singleton": true,
   "sha256": "77000bfe431dad40f2705707ce47aeda2ff9b98c26abc6da211c105b6a7d89eb",
   "streams": [
     "entra-signins",

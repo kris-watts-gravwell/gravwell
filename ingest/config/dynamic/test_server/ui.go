@@ -33,7 +33,7 @@ var assets embed.FS
 
 // refreshLists tells the page which fragments to re-fetch after a change, the small
 // stand in for htmx in assets/hx.js acts on it the way real htmx acts on HX-Trigger.
-const refreshLists = `#kinds,#runners,#credentials`
+const refreshLists = `#kinds,#runners,#credentials,#plugins`
 
 // UI serves the HTML interface.  Every response is a fragment of HTML rendered on the
 // server, the page holds no state of its own.
@@ -100,6 +100,12 @@ func (u *UI) Register(mux *http.ServeMux) {
 	mux.HandleFunc(`POST /ui/credentials/revoke`, u.credentialRevoke)
 	mux.HandleFunc(`POST /ui/credentials/delete`, u.credentialDelete)
 	mux.HandleFunc(`GET /ui/authority.pem`, u.authorityPEM)
+	mux.HandleFunc(`GET /ui/plugins`, u.plugins)
+	mux.HandleFunc(`POST /ui/plugins/upload`, u.pluginUpload)
+	mux.HandleFunc(`POST /ui/plugins/enable`, u.pluginEnable)
+	mux.HandleFunc(`POST /ui/plugins/offer`, u.pluginOffer)
+	mux.HandleFunc(`POST /ui/plugins/delete-version`, u.pluginDeleteVersion)
+	mux.HandleFunc(`POST /ui/plugins/delete`, u.pluginDelete)
 }
 
 // runnerView is a configured runner as the list draws it: what it is, and what the
@@ -127,6 +133,7 @@ type kindView struct {
 	Kind        string
 	Credential  string // the ID of the credential this registration was made under
 	Owner       string // that credential's name
+	Delivered   bool   // the kind is described by a delivered plugin rather than compiled-in code
 	Vars        int
 	Singleton   bool
 	Version     string // empty when the plugin does not declare one
@@ -477,6 +484,7 @@ func (u *UI) kinds(w http.ResponseWriter, r *http.Request) {
 		kv.Icon, kv.HasIcon = iconFor(rd.Metadata)
 		if rd.Metadata != nil {
 			kv.Docs = rd.Metadata.Documentation
+			kv.Delivered = rd.Metadata.Plugin != nil
 		}
 		out = append(out, kv)
 	}

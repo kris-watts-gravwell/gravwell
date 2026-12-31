@@ -4,7 +4,6 @@
   "id": "claudecompliance.ingesters.gravwell.io",
   "version": "1.0.0",
   "description": "Polls the Claude Compliance API for an organisation's activity events and its directory, chat, project, artifact and session records.",
-  "singleton": true,
   "sha256": "fcc42201bedcd8da0438a3811c6b6538976548b93456083242ff4518162c6c37",
   "streams": [
     "activities",

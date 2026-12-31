@@ -158,6 +158,11 @@ func (a *API) ForgetCredential(id uuid.UUID) (closed int, err error) {
 	// any that comes later because the session is closed
 	a.mtx.Lock()
 	defer a.mtx.Unlock()
+	if a.plugins != nil {
+		if err = a.plugins.ForgetPluginCredential(id); err != nil {
+			return
+		}
+	}
 	if err = a.full.ForgetCredential(id); err != nil {
 		return
 	}

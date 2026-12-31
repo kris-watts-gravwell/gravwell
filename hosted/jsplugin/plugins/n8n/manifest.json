@@ -4,7 +4,6 @@
   "id": "n8n.ingesters.gravwell.io",
   "version": "1.0.0",
   "description": "Polls the n8n public API for the audit report, credentials, executions, projects, tags, users, variables and workflows.",
-  "singleton": true,
   "sha256": "91d05f826a801a10ff83b66f97ded20e54eadee1ec83d2b4073fcb14e5a17f4c",
   "streams": ["audit", "credentials", "executions", "projects", "tags", "users", "variables", "workflows"],
   "streamsFrom": "Dataset",

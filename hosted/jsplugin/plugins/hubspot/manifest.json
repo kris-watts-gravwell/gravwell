@@ -4,7 +4,6 @@
   "id": "hubspot.ingesters.gravwell.io",
   "version": "1.0.0",
   "description": "Polls a HubSpot account's activity APIs for audit logs, login activity and security activity.",
-  "singleton": true,
   "sha256": "449a940ebd02918a44a6d6d503de010d4b186eec70c568f07e23a311d3a11bd6",
   "streams": ["audit", "login", "security"],
   "streamsFrom": "Api",

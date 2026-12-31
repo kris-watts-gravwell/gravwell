@@ -94,6 +94,20 @@ func main() {
 		ib.Logger.Error("failed to load dynamic plugin config types, dynamic configuration is disabled", log.KVErr(err))
 	}
 
+	// Delivered plugins, only where this ingester's own configuration file asks for them.
+	// After the compiled-in kinds are registered, because a delivered plugin is weighed
+	// against a compiled-in one of the same name by version, and before Load, because a
+	// configuration of a plugin's kind needs that kind to be loaded as.  A plugin already
+	// kept from an earlier run is registered here, so the ingester runs it whether or not
+	// a webserver can be reached.
+	var plug *pluginRuntime
+	if cfg.Dynamic.Enabled() && cfg.Dynamic.Remote_Plugins {
+		if plug, err = newPluginRuntime(cfg.Dynamic, dyn, ib.Logger); err != nil {
+			ib.Logger.FatalCode(0, "failed to set up delivered plugins", log.KVErr(err))
+		}
+		defer plug.Close()
+	}
+
 	// A dynamic configuration that will not load is skipped and reported upstream rather
 	// than being fatal.  These arrive from a webserver, so one bad edit would otherwise
 	// stop every ingester it reached from starting, and keep them stopped: the ingester
@@ -153,6 +167,7 @@ func main() {
 		sh.Close() // ignore return, but no writes should have occurred
 		ib.Logger.FatalCode(0, "failed to create runtime manager", log.KVErr(err))
 	}
+	rm.plugins = plug
 
 	// Fire up native hosted ingesters first
 	if err = rm.createRunners(cfg, ib); err != nil {

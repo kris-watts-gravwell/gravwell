@@ -42,7 +42,9 @@ type API struct {
 	// creds says which credentials are current, see WithCredentials.  Nil means every
 	// credential the authority issued is accepted.
 	creds CredentialStore
-	lgr   *log.Logger
+	// plugins holds delivered plugins, see WithPlugins.  Nil means this server has none.
+	plugins PluginStore
+	lgr     *log.Logger
 
 	mtx       sync.RWMutex
 	ingesters map[IngesterKey]*rpc.Session
@@ -118,7 +120,15 @@ func (a *API) Mux() (m *rpc.Mux, err error) {
 	if err = m.Register(dynamic.MethodListRunners, a.listRunners); err != nil {
 		return
 	}
-	err = m.Register(dynamic.MethodReportStatus, a.reportStatus)
+	if err = m.Register(dynamic.MethodReportStatus, a.reportStatus); err != nil {
+		return
+	}
+	// registered whether or not there is a plugin store: without one they answer that
+	// there are no plugins, which reads better at the far end than an unknown method
+	if err = m.Register(dynamic.MethodListPlugins, a.listPlugins); err != nil {
+		return
+	}
+	err = m.Register(dynamic.MethodGetPlugin, a.getPlugin)
 	return
 }
 
@@ -228,6 +238,13 @@ func (a *API) ForgetIngester(id uuid.UUID) error {
 			return fmt.Errorf("%w %v, stop or disconnect it first", ErrIngesterConnected, id)
 		}
 	}
+	// the plugin reports go first.  They are the smaller half, and done in this order a
+	// failure leaves the ingester still listed, so the forget can simply be asked for again.
+	if a.plugins != nil {
+		if err := a.plugins.ForgetPluginIngester(id); err != nil {
+			return err
+		}
+	}
 	if err := a.full.ForgetIngester(id); err != nil {
 		return err
 	}
@@ -275,15 +292,30 @@ func (a *API) registerKinds(ctx context.Context, params json.RawMessage) (any, e
 	// deferred, a store that panics must not leave the lock held: the panic is recovered
 	// by the session, and every later claim and forget would wait on it forever
 	defer release()
-	if err = a.store.ReplaceKinds(key, class, req.Kinds); err != nil {
+	// a kind that says it is run from a delivered plugin is held to the plugin this
+	// server stores, and described by that plugin's manifest rather than by the body
+	kinds, dropped, err := a.vetPluginKinds(key.Credential, req.Kinds)
+	if err != nil {
 		return nil, err
+	}
+	if err = a.store.ReplaceKinds(key, class, kinds); err != nil {
+		return nil, err
+	}
+	if a.plugins != nil {
+		if err = a.plugins.ReplacePluginReport(key, req.Plugins); err != nil {
+			return nil, err
+		}
+	}
+	if len(dropped) > 0 {
+		a.lgr.Warn("dropped plugin kinds from a registration",
+			log.KV("ingester", key.UUID), log.KV("credential", key.Credential), log.KV("kinds", dropped))
 	}
 	a.lgr.Info("registered kinds",
 		log.KV("ingester", key.UUID),
 		log.KV("credential", key.Credential),
 		log.KV("class", class),
-		log.KV("count", len(req.Kinds)))
-	return map[string]any{`ok`: true}, nil
+		log.KV("count", len(kinds)))
+	return map[string]any{`ok`: true, `dropped`: dropped}, nil
 }
 
 // listRunners hands an ingester the configurations it should be running: the ones whose

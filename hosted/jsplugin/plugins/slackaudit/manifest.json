@@ -4,7 +4,6 @@
   "id": "slackaudit.ingesters.gravwell.io",
   "version": "1.0.0",
   "description": "Polls the Slack Enterprise Grid Audit Logs API and writes each audit event as one JSON entry.",
-  "singleton": true,
   "sha256": "27eb25b54e2962df20c1a18de00ccf5eb4bf3dbb21f496a044c7c770fc47c71b",
   "streams": ["audit"],
   "defaultTagPrefix": "slack",

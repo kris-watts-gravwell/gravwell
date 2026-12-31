@@ -14,8 +14,12 @@
 //	gwjs check <dir>                      load the plugin and describe it
 //	gwjs run   <dir> -config values.json  poll the plugin and print its entries
 //	gwjs types                            print gravwell.d.ts
+//	gwjs keygen -out <name>               make a key to sign plugins with
+//	gwjs sign   <dir> -key <name>.key     sign the plugin, writing manifest.sig
+//	gwjs pack   <dir> [-o file]           write the plugin as one .gwplugin archive
+//	gwjs verify <file> [-key <pub>]...    check an archive and its signature
 //
-// A plugin directory holds manifest.json and plugin.js.
+// A plugin directory holds manifest.json and plugin.js, and manifest.sig once signed.
 package main
 
 import (
@@ -60,7 +64,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: gwjs pin|check|run|types [args]")
+		return errors.New("usage: gwjs pin|check|run|types|keygen|sign|pack|verify [args]")
 	}
 	switch args[0] {
 	case `pin`:
@@ -78,6 +82,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case `types`:
 		_, err := io.WriteString(stdout, sdk.Declarations)
 		return err
+	case `keygen`:
+		return keygen(args[1:], stdout)
+	case `sign`:
+		return sign(args[1:], stdout)
+	case `pack`:
+		return pack(args[1:], stdout)
+	case `verify`:
+		return verify(args[1:], stdout)
 	}
 	return fmt.Errorf("unknown command %q", args[0])
 }

@@ -61,7 +61,7 @@ func TestEveryPlugin(t *testing.T) {
 			if _, err = m.RunnerDefinition(); err != nil {
 				t.Errorf("runner definition: %v", err)
 			}
-			if err = mgr.RegisterKind(m.Kind, m.Singleton, m.ConfigPrototype()); err != nil {
+			if err = mgr.RegisterKind(m.Kind, true, m.ConfigPrototype()); err != nil {
 				t.Errorf("does not register as a dynamic kind: %v", err)
 			}
 			src, _ := os.ReadFile(filepath.Join(dir, jstest.SourceFile))

@@ -30,6 +30,10 @@
 			<h2>Ingester credentials</h2>
 			<div class="body" id="credentials" hx-get="/ui/credentials" hx-trigger="load, every 5s"></div>
 		</section>
+		<section class="panel">
+			<h2>Delivered plugins</h2>
+			<div class="body" id="plugins" hx-get="/ui/plugins" hx-trigger="load, every 5s"></div>
+		</section>
 	</div>
 	<section class="panel">
 		<h2>Detail</h2>
@@ -57,7 +61,7 @@
 		{{.Kind}}
 		{{- if .Version }} <span class="ver">v{{.Version}}</span>{{ end -}}
 	</span>
-	<span class="sub owner">registered with {{if .Owner}}{{.Owner}}{{else}}a deleted credential{{end}}</span>
+	<span class="sub owner">registered with {{if .Owner}}{{.Owner}}{{else}}a deleted credential{{end}}{{if .Delivered}} &middot; delivered plugin{{end}}</span>
 	{{- if .Description }}
 	<span class="sub desc">{{.Description}}</span>
 	{{- end }}
@@ -437,4 +441,64 @@
 		ingester's user alone.</p>
 	<textarea class="mono" readonly rows="8" aria-label="credential file">{{.File}}</textarea>
 </div>
+{{end}}
+
+{{- /* Delivered plugins.  A plugin is a kind's worth of code this server stores and hands
+       to ingesters that ask.  This server never runs one and is not what decides whether
+       an ingester does: each ingester checks what it is sent against the signing keys in
+       its own configuration file.  What is decided here is which stored version is the
+       current one, and which credentials' ingesters are offered it. */ -}}
+{{define "plugins"}}
+{{- if not .Plugins }}
+<p class="empty">No plugin has been uploaded.</p>
+{{- end }}
+{{- range .Plugins }}
+<div class="row plugin">
+	<span class="nm">{{.Kind}}{{if not .Enabled}} <span class="chip off">disabled</span>{{end}}</span>
+	<span class="sub mono">{{.ID}}</span>
+	<span class="sub">offered to {{.Offer}}</span>
+	{{- $kind := .Kind }}
+	{{- range .Versions }}
+	<span class="sub version">
+		<span class="ver">v{{.Version}}</span>
+		{{- if .Enabled }} <span class="chip">enabled</span>{{end}}
+		<span class="mono" title="{{.Digest}}">{{.Short}}&hellip;</span>
+		&middot; {{.Size}} bytes
+		&middot; {{if .KeyID}}signed, key <span class="mono" title="{{.KeyID}}">{{.KeyShort}}&hellip;</span>{{else}}<span class="bad">not signed</span>{{end}}
+		{{- if .Enabled }}
+		<button type="button" hx-post="/ui/plugins/enable?kind={{$kind | urlquery}}" hx-target="#detail"
+			hx-confirm="Disable {{$kind}}? Every ingester running it stops its runners.">Disable</button>
+		{{- else }}
+		<button type="button" hx-post="/ui/plugins/enable?kind={{$kind | urlquery}}&amp;digest={{.Digest}}" hx-target="#detail"
+			hx-confirm="Make v{{.Version}} the version of {{$kind}} that ingesters run?">Enable</button>
+		<button class="danger" type="button" hx-post="/ui/plugins/delete-version?digest={{.Digest}}" hx-target="#detail"
+			hx-confirm="Delete v{{.Version}} of {{$kind}}?">Delete</button>
+		{{- end }}
+	</span>
+	{{- end }}
+	{{- range .Reports }}
+	<span class="sub {{.Class}}">{{.Ingester}}{{if .Credential}} on {{.Credential}}{{end}}: {{.Text}}</span>
+	{{- end }}
+	<form class="offer" hx-post="/ui/plugins/offer?kind={{.Kind | urlquery}}" hx-target="#detail">
+		<label><input type="checkbox" name="all" value="true"{{if .OfferAll}} checked{{end}}> every credential</label>
+		{{- range .Credentials }}
+		<label><input type="checkbox" name="credential" value="{{.ID}}"{{if .Selected}} checked{{end}}> {{.Name}}{{if .Revoked}} (revoked){{end}}</label>
+		{{- end }}
+		<button type="submit">Set who is offered it</button>
+	</form>
+	<span class="actions">
+		<button class="danger" type="button" hx-post="/ui/plugins/delete?kind={{.Kind | urlquery}}" hx-target="#detail"
+			hx-confirm="Delete {{.Kind}} and every version of it?">Delete plugin</button>
+		<button class="danger" type="button" hx-post="/ui/plugins/delete?kind={{.Kind | urlquery}}&amp;runners=true" hx-target="#detail"
+			hx-confirm="Delete {{.Kind}}, every version of it, and the runners that cannot run without it?">Delete with its runners</button>
+	</span>
+</div>
+{{- end }}
+<form class="newplugin" enctype="multipart/form-data" hx-post="/ui/plugins/upload" hx-target="#detail">
+	<input type="file" name="Package" accept=".gwplugin" required>
+	<button class="go" type="submit">Upload plugin</button>
+</form>
+<p class="hint">A plugin is one .gwplugin archive, made with <span class="mono">gwjs pack</span>. Uploading stores it;
+	nothing runs it until a version is enabled, and then only ingesters whose own configuration
+	sets <span class="mono">Remote-Plugins</span> and trusts its signature.</p>
 {{end}}

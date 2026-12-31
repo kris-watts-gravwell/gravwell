@@ -21,6 +21,7 @@ import (
 	"uuid"
 
 	"github.com/gravwell/gravwell/v4/hosted"
+	"github.com/gravwell/gravwell/v4/hosted/jsplugin/manifest"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
 )
 
@@ -73,16 +74,16 @@ func NewConfig(m *Manifest, values map[string]any) (*Config, error) {
 			*dst = s
 			continue
 		}
-		v := m.variable(name)
+		v := m.Lookup(name)
 		if v == nil {
 			return nil, fmt.Errorf("%w %s: %q is not a variable this plugin takes", ErrConfig, m.Kind, name)
 		}
-		cv, err := v.coerce(val)
+		cv, err := v.Coerce(val)
 		if err != nil {
 			// the value is left out of the message, it may be a secret
 			return nil, fmt.Errorf("%w %s: %s: value is not a valid %s", ErrConfig, m.Kind, v.Name, v.Type)
 		}
-		c.values[v.field()] = cv
+		c.values[v.Field()] = cv
 	}
 	if err := c.Verify(); err != nil {
 		return nil, err
@@ -135,7 +136,7 @@ func ConfigFromStruct(m *Manifest, v any) (*Config, error) {
 	for rv.Kind() == reflect.Pointer && !rv.IsNil() {
 		rv = rv.Elem()
 	}
-	if rv.Kind() != reflect.Struct || rv.Type() != m.configType() {
+	if rv.Kind() != reflect.Struct || rv.Type() != m.ConfigType() {
 		return nil, fmt.Errorf("%w %s: a %T is not this plugin's config type", ErrConfig, m.Kind, v)
 	}
 	values := make(map[string]any, rv.NumField())
@@ -160,14 +161,14 @@ func (c *Config) Verify() error {
 	}
 	for i := range m.Config {
 		v := &m.Config[i]
-		val, set := c.values[v.field()]
+		val, set := c.values[v.Field()]
 		if !set && v.Default != nil {
 			val, set = v.Default, true
-			c.values[v.field()] = val
+			c.values[v.Field()] = val
 		}
 		// an empty string or an empty list is a variable nobody filled in
 		if set && isEmpty(val) {
-			delete(c.values, v.field())
+			delete(c.values, v.Field())
 			set = false
 		}
 		if !set {
@@ -176,7 +177,7 @@ func (c *Config) Verify() error {
 			}
 			continue
 		}
-		if f, ok := toFloat(val); ok && v.Type != TypeString && v.Type != TypeSecret {
+		if f, ok := manifest.ToFloat(val); ok && v.Type != TypeString && v.Type != TypeSecret {
 			if v.Min != nil && f < *v.Min {
 				return fail("%s must be at least %v", v.Name, *v.Min)
 			} else if v.Max != nil && f > *v.Max {
@@ -205,12 +206,12 @@ func (c *Config) Verify() error {
 		if v.RequiredWhen == nil {
 			continue
 		}
-		if _, set := c.values[v.field()]; set {
+		if _, set := c.values[v.Field()]; set {
 			continue
 		}
 		var cur any
-		if other := m.variable(v.RequiredWhen.Field); other != nil {
-			cur = c.values[other.field()]
+		if other := m.Lookup(v.RequiredWhen.Field); other != nil {
+			cur = c.values[other.Field()]
 		}
 		if conditionHolds(v.RequiredWhen, cur) {
 			return fail("%s is required when %s is %q", v.Name, v.RequiredWhen.Field, fmt.Sprint(cur))
@@ -285,8 +286,8 @@ func (c *Config) tagSuffixes() []string {
 func (c *Config) Streams() []string {
 	m := c.manifest
 	if m.StreamsFrom != `` {
-		if v := m.variable(m.StreamsFrom); v != nil {
-			if sel, ok := c.values[v.field()].([]string); ok && len(sel) > 0 {
+		if v := m.Lookup(m.StreamsFrom); v != nil {
+			if sel, ok := c.values[v.Field()].([]string); ok && len(sel) > 0 {
 				// in the manifest's order, each one once
 				out := make([]string, 0, len(sel))
 				for _, s := range m.Streams {
@@ -312,8 +313,9 @@ func (c *Config) Tags() []string {
 	return tags
 }
 
-// Singleton implements plugins.SingletonConfig.
-func (c *Config) Singleton() bool { return c.manifest.Singleton }
+// Singleton implements plugins.SingletonConfig.  Every plugin is one: a configuration of
+// it runs on exactly one ingester, and that is not a manifest's to choose.
+func (c *Config) Singleton() bool { return true }
 
 // RunnerMetadata implements dynamic.MetadataProvider.
 func (c *Config) RunnerMetadata() *dynamic.RunnerMetadata { return c.manifest.Metadata() }
@@ -328,7 +330,7 @@ func (c *Config) Equal(v any) bool {
 	}
 	return c.BaseConfig == o.BaseConfig &&
 		c.MultiTagConfig == o.MultiTagConfig &&
-		c.manifest.digest == o.manifest.digest &&
+		c.manifest.Digest() == o.manifest.Digest() &&
 		reflect.DeepEqual(c.values, o.values)
 }
 
@@ -341,7 +343,7 @@ func (c *Config) SanitizedConfig() any {
 		if v.Type == TypeSecret {
 			continue
 		}
-		if val, ok := c.values[v.field()]; ok {
+		if val, ok := c.values[v.Field()]; ok {
 			out[v.Name] = val
 		}
 	}
@@ -391,14 +393,14 @@ func (hr hostRule) String() string {
 // that refers to a variable which is not set allows nothing and is dropped.
 func (c *Config) allowedHosts() (rules []hostRule, err error) {
 	for _, pat := range c.manifest.HTTP.AllowedHosts {
-		if sm := hostWholeRx.FindStringSubmatch(pat); sm != nil {
-			val := c.stringValue(sm[1])
+		if whole, ok := manifest.HostVariable(pat); ok {
+			val := c.stringValue(whole)
 			if val == `` {
 				continue
 			}
 			host, port, err := hostOf(val)
 			if err != nil {
-				return nil, fmt.Errorf("%s: %w", sm[1], err)
+				return nil, fmt.Errorf("%s: %w", whole, err)
 			}
 			rules = append(rules, hostRule{host: host, port: port})
 			continue
@@ -410,8 +412,7 @@ func (c *Config) allowedHosts() (rules []hostRule, err error) {
 		}
 		missing := false
 		var bad error
-		host = placeholderRx.ReplaceAllStringFunc(host, func(ph string) string {
-			name := ph[1 : len(ph)-1]
+		host = manifest.ExpandPlaceholders(host, func(name string) string {
 			val := c.stringValue(name)
 			if val == `` {
 				missing = true
@@ -434,8 +435,8 @@ func (c *Config) allowedHosts() (rules []hostRule, err error) {
 }
 
 func (c *Config) stringValue(name string) string {
-	if v := c.manifest.variable(name); v != nil {
-		s, _ := c.values[v.field()].(string)
+	if v := c.manifest.Lookup(name); v != nil {
+		s, _ := c.values[v.Field()].(string)
 		return s
 	}
 	return ``

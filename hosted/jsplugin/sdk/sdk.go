@@ -11,11 +11,17 @@
 // declarations that describe it.
 package sdk
 
-import _ "embed" // for the prelude and the declarations
+import (
+	_ "embed" // for the prelude and the declarations
+
+	"github.com/gravwell/gravwell/v4/hosted/jsplugin/manifest"
+)
 
 // APIVersion is the version of the JavaScript API the prelude implements.  A manifest
-// names the version it was written against and a host refuses one it does not offer.
-const APIVersion = 1
+// names the version it was written against and a host refuses one it does not offer.  The
+// number is the manifest package's, so that something which only checks manifests and
+// something which runs them cannot disagree about it.
+const APIVersion = manifest.APIVersion
 
 // Prelude is the JavaScript that is evaluated in every instance before the plugin is.
 //

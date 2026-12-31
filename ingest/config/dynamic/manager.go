@@ -61,6 +61,12 @@ type Manager interface {
 	Load(any) error                                      // load files from disk and apply them to the config object
 	RegisterKind(string, bool, any) error                // register a kind that we can run
 	RegisterRunner(string, string, uuid.UUID, any) error // register a configured runner
+
+	// SetPluginLoader gives the manager something that runs delivered plugins, see
+	// PluginLoader.  PluginRunners is the configurations of plugin kinds found at the
+	// last Load, which is what that something is then asked to run.
+	SetPluginLoader(PluginLoader) error
+	PluginRunners() []PluginRunner
 }
 
 type configuredRunner struct {
@@ -80,6 +86,10 @@ type configuredRunner struct {
 type registeredKind struct {
 	RunnerDefinition
 	typ reflect.Type // the plugin's config struct, never a pointer
+
+	// verify is set for a kind run from a delivered plugin, and stands where the config
+	// type's own Verify and VerifyRemote stand for a compiled-in kind, see PluginKind.
+	verify func(cfg any) error
 }
 
 type NopManager struct {
@@ -299,6 +309,13 @@ func (n *NopManager) validateLocked(rd RunnerDefinition) (err error) {
 		if cur.IsNil() {
 			return fmt.Errorf("%w: produced no configuration", ErrInvalidRunner)
 		}
+		// a kind run from a delivered plugin has its checks handed over with it
+		if rk.verify != nil {
+			if err = rk.verify(cur.Interface()); err != nil {
+				return fmt.Errorf("%w: %w", ErrInvalidRunner, err)
+			}
+			continue
+		}
 		// Verify is optional, a plugin that does not have one has nothing further to say
 		if v, ok := cur.Interface().(interface{ Verify() error }); ok {
 			if err = v.Verify(); err != nil {
@@ -458,6 +475,9 @@ type DynamicConfigManager struct {
 	// pollInterval is how often we ask for our configuration, a field rather than the
 	// constant so that tests do not have to wait on it.
 	pollInterval time.Duration
+
+	// plug is everything about delivered plugins, see plugin_loader.go.
+	plug pluginState
 
 	// statuses is the verdict on every configuration the webserver has handed us, as of
 	// the last sync.  It is guarded by the embedded NopManager's mutex along with the
@@ -695,9 +715,37 @@ func (dcm *DynamicConfigManager) Load(v any) (err error) {
 		return
 	}
 
+	// A configuration of a kind that is run from a delivered plugin is not v's to hold: v
+	// has members for the kinds compiled into the ingester and nothing else.  Those are
+	// loaded through the plugin's own configuration type and kept aside, see
+	// PluginRunners.  That includes a kind v does have a member for when a plugin of a
+	// higher version has taken its place.
+	dcm.mtx.Lock()
+	pluginKinds := make(map[string]PluginKind, len(dcm.plug.kinds))
+	for kind, pk := range dcm.plug.kinds {
+		pluginKinds[kind] = pk
+	}
+	dcm.mtx.Unlock()
+	var pluginRunners []PluginRunner
+
 	failures := map[uuid.UUID]RunnerStatus{}
 	var loaded int
 	for _, pth := range files {
+		if id, rest, ok := parseRunnerFile(pth); ok {
+			kind, _ := dcm.splitKindName(rest)
+			if pk, plugin := pluginKinds[kind]; plugin {
+				name, cfg, lerr := loadPluginRunner(pk, pth)
+				if lerr != nil {
+					dcm.lgr.Error("dynamic config skipping a plugin configuration that will not load",
+						log.KV("file", pth), log.KVErr(lerr))
+					dcm.recordLoadFailure(failures, pth, lerr)
+					continue
+				}
+				pluginRunners = append(pluginRunners, PluginRunner{Kind: kind, Name: name, UUID: id, Config: cfg})
+				loaded++
+				continue
+			}
+		}
 		if lerr := loadOne(v, pth); lerr != nil {
 			dcm.lgr.Error("dynamic config skipping a configuration that will not load",
 				log.KV("file", pth), log.KVErr(lerr))
@@ -708,6 +756,9 @@ func (dcm *DynamicConfigManager) Load(v any) (err error) {
 	}
 
 	dcm.setLoadFailures(failures)
+	dcm.mtx.Lock()
+	dcm.plug.runners = pluginRunners
+	dcm.mtx.Unlock()
 	if len(failures) > 0 {
 		dcm.lgr.Warn("dynamic config loaded with failures",
 			log.KV("loaded", loaded), log.KV("failed", len(failures)))

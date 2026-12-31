@@ -4,7 +4,6 @@
   "id": "thinkst.ingesters.gravwell.io",
   "version": "1.0.0",
   "description": "Polls a Thinkst Canary console for incidents and audit trail events.",
-  "singleton": true,
   "sha256": "42ba163cb940975682f677899a6f4c2d405298c229f42a32954ecf4e2af0fdbb",
   "streams": ["incident", "audit"],
   "streamsFrom": "Api",

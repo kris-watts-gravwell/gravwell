@@ -67,7 +67,10 @@ func TestManifestValidation(t *testing.T) {
 		return set("http", map[string]any{"allowedHosts": h})
 	}
 	for name, mod := range map[string]func(map[string]any){
-		"unknown member":         set("alowedHosts", []string{"*"}),
+		"unknown member": set("alowedHosts", []string{"*"}),
+		// every plugin is a singleton, so there is no member to say so, or to say otherwise
+		"singleton true":         set("singleton", true),
+		"singleton false":        set("singleton", false),
 		"schema":                 set("schema", 2),
 		"api":                    set("api", 99),
 		"kind with space":        set("kind", "My Plugin"),
@@ -248,7 +251,7 @@ func TestConfigValidation(t *testing.T) {
 	if tags := c.Tags(); len(tags) != 2 || tags[0] != "acme-events" || tags[1] != "acme-audit" {
 		t.Fatalf("tags %v", tags)
 	}
-	if c.UUID().String() != testUUID || !c.Singleton() == m.Singleton || c.RunnerMetadata().Description != "A plugin for tests." {
+	if c.UUID().String() != testUUID || !c.Singleton() || c.RunnerMetadata().Description != "A plugin for tests." {
 		t.Fatalf("identity: %s", c.UUID())
 	}
 	// Equal sees a changed value, a changed secret and a changed plugin
@@ -295,7 +298,6 @@ func TestConfigValidation(t *testing.T) {
 // back, and turned into the configuration the plugin runs with.
 func TestRegistersAsDynamicKind(t *testing.T) {
 	p, err := jsplugin.Load(manifestJSON(t, func(m map[string]any) {
-		m["singleton"] = true
 		m["config"] = append(m["config"].([]map[string]any),
 			map[string]any{"name": "Auth", "type": "string", "enum": []string{"basic", "oauth"}, "required": true},
 			map[string]any{"name": "Client-Id", "type": "string", "requiredWhen": map[string]any{"Field": "Auth", "Values": []string{"oauth"}}},
@@ -341,7 +343,7 @@ func TestRegistersAsDynamicKind(t *testing.T) {
 
 	// the struct form registers with the manager exactly as a native config does
 	mgr := &dynamic.NopManager{}
-	if err = mgr.RegisterKind(m.Kind, m.Singleton, m.ConfigPrototype()); err != nil {
+	if err = mgr.RegisterKind(m.Kind, true, m.ConfigPrototype()); err != nil {
 		t.Fatalf("RegisterKind: %v", err)
 	}
 	kinds := mgr.Kinds()

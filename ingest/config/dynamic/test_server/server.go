@@ -54,7 +54,7 @@ func NewServer(store *Store, creds *Credentials, lgr *log.Logger, trustedProxies
 	if ident, err = creds.Authority().IssueServer(uuid.New()); err != nil {
 		return nil, nil, fmt.Errorf("failed to issue the server's certificate %w", err)
 	}
-	api = server.NewAPI(store, lgr, server.WithCredentials(creds))
+	api = server.NewAPI(store, lgr, server.WithCredentials(creds), server.WithPlugins(store))
 
 	var mux *rpc.Mux
 	if mux, err = api.Mux(); err != nil {

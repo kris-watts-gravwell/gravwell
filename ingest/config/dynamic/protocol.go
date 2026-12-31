@@ -91,6 +91,10 @@ type RegisterKindsRequest struct {
 	ID    uuid.UUID
 	Class string             `json:",omitempty"`
 	Kinds []RunnerDefinition `json:",omitempty"`
+
+	// Plugins is set by an ingester that takes delivered plugins, see PluginReport.  A
+	// kind it runs from one is in Kinds like any other, marked by its metadata's Plugin.
+	Plugins *PluginReport `json:",omitempty"`
 }
 
 // RunnerQuery asks for the configurations an ingester should be running.

@@ -293,3 +293,13 @@ func TestStoreConformance(t *testing.T) {
 		return NewStore()
 	})
 }
+
+// TestPluginStoreConformance runs the suites for the half of the store that holds
+// delivered plugins, and for the catalog that both halves answer together.
+func TestPluginStoreConformance(t *testing.T) {
+	server.TestPluginStore(t, func(_ *testing.T) server.PluginStore { return NewStore() })
+	server.TestPluginCatalog(t, func(_ *testing.T) (server.Store, server.PluginStore) {
+		s := NewStore()
+		return s, s
+	})
+}

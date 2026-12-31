@@ -1760,7 +1760,7 @@ func TestConfiguration(t *testing.T) {
 	}
 	// every dataset is a stream, and the instance is the only host the plugin may talk to
 	m := p.Manifest
-	if len(m.Streams) != 64 || m.StreamsFrom != "Api" || !m.Singleton || !slices.Equal(m.HTTP.AllowedHosts, []string{"{host:Instance}"}) {
+	if len(m.Streams) != 64 || m.StreamsFrom != "Api" || !slices.Equal(m.HTTP.AllowedHosts, []string{"{host:Instance}"}) {
 		t.Fatalf("manifest: %d streams from %q, hosts %v", len(m.Streams), m.StreamsFrom, m.HTTP.AllowedHosts)
 	}
 	// a plugin that is pointed at one instance cannot be sent to another

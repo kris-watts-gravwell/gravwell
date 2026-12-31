@@ -66,6 +66,12 @@ type Store struct {
 
 	// registrations counts every ReplaceKinds, which is what orders two of them
 	registrations uint64
+
+	// the plugin half, see plugins.go: every stored version by digest, each plugin's
+	// record by kind, and what each ingester record said about the plugins it was offered
+	pluginVersions map[string]storedPlugin
+	plugins        map[string]server.Plugin
+	pluginReports  map[server.IngesterKey]server.PluginReportRow
 }
 
 // ingesterRecord is one ingester as this store remembers it.  registered is when it last
@@ -87,6 +93,10 @@ func NewStore() *Store {
 		kinds:     map[server.IngesterKey]map[string][]byte{},
 		runners:   map[uuid.UUID][]byte{},
 		statuses:  map[server.IngesterKey]map[uuid.UUID]server.StatusRow{},
+
+		pluginVersions: map[string]storedPlugin{},
+		plugins:        map[string]server.Plugin{},
+		pluginReports:  map[server.IngesterKey]server.PluginReportRow{},
 	}
 }
 
@@ -173,43 +183,52 @@ type catalogKey struct {
 	credential uuid.UUID
 }
 
-// catalogLocked is the catalog: the newest registration of each kind under each
-// credential.  Two ingesters on one credential advertising the same kind collapse to one
-// entry and the most recently registered wins, because holders of one credential are
-// trusted alike and an operator is choosing a kind to configure rather than an ingester.
-// Two credentials advertising the same kind never collapse, see server.ProtocolStore.
-// The caller holds the lock.
-func (s *Store) catalogLocked() map[catalogKey][]byte {
-	type entry struct {
+// catalogLocked is the catalog: for each kind under each credential, the one definition
+// that describes it.  Which one that is, out of every registration under the credential
+// and the plugin that may be enabled for it, is server.DescribeKind's to say; this only
+// gathers what it is asked about.  Two credentials advertising the same kind never
+// collapse, see server.ProtocolStore.  The caller holds the lock.
+func (s *Store) catalogLocked() (map[catalogKey]dynamic.RunnerDefinition, error) {
+	type reg struct {
 		blob []byte
 		seq  uint64
 	}
-	best := map[catalogKey]entry{}
+	found := map[catalogKey][]reg{}
 	for key, set := range s.kinds {
 		seq := s.ingesters[key].seq
 		for kind, blob := range set {
 			ck := catalogKey{kind: kind, credential: key.Credential}
-			if cur, ok := best[ck]; ok && seq <= cur.seq {
-				continue
-			}
-			best[ck] = entry{blob: blob, seq: seq}
+			found[ck] = append(found[ck], reg{blob: blob, seq: seq})
 		}
 	}
-	flat := make(map[catalogKey][]byte, len(best))
-	for ck, e := range best {
-		flat[ck] = e.blob
+	out := make(map[catalogKey]dynamic.RunnerDefinition, len(found))
+	for ck, regs := range found {
+		// oldest first, which is the order DescribeKind breaks a tie in
+		sort.Slice(regs, func(i, j int) bool { return regs[i].seq < regs[j].seq })
+		defs := make([]dynamic.RunnerDefinition, 0, len(regs))
+		for _, r := range regs {
+			rd, err := decode(r.blob)
+			if err != nil {
+				return nil, err
+			}
+			defs = append(defs, rd)
+		}
+		var enabled *server.PluginVersion
+		if cur := s.enabledLocked(ck.kind, ck.credential); cur != nil {
+			pv, err := cloneVersion(*cur)
+			if err != nil {
+				return nil, err
+			}
+			enabled = &pv
+		}
+		if rd, ok := server.DescribeKind(defs, enabled); ok {
+			// A registration is stored without a credential of its own, see
+			// server.NormalizeKind: the one it is filed under is the only one it has.
+			rd.CredentialID = ck.credential
+			out[ck] = rd
+		}
 	}
-	return flat
-}
-
-// catalogEntry decodes one catalog entry and says which credential it belongs to.  A
-// registration is stored without a credential of its own, see server.NormalizeKind: the
-// one it is filed under is the only one it has.
-func catalogEntry(ck catalogKey, blob []byte) (rd dynamic.RunnerDefinition, err error) {
-	if rd, err = decode(blob); err == nil {
-		rd.CredentialID = ck.credential
-	}
-	return
+	return out, nil
 }
 
 // Kinds lists the catalog, which is what the interface offers to configure: one entry for
@@ -218,7 +237,10 @@ func (s *Store) Kinds() (r []dynamic.RunnerDefinition, err error) {
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
 
-	flat := s.catalogLocked()
+	flat, err := s.catalogLocked()
+	if err != nil {
+		return nil, err
+	}
 	keys := make([]catalogKey, 0, len(flat))
 	for ck := range flat {
 		keys = append(keys, ck)
@@ -230,27 +252,27 @@ func (s *Store) Kinds() (r []dynamic.RunnerDefinition, err error) {
 		return keys[i].credential.String() < keys[j].credential.String()
 	})
 	for _, ck := range keys {
-		rd, derr := catalogEntry(ck, flat[ck])
-		if derr != nil {
-			return nil, derr
-		}
-		r = append(r, rd)
+		r = append(r, flat[ck])
 	}
 	return
 }
 
-// Kind fetches the registration of one kind under one credential, the same entry Kinds
-// lists for that pair.  A kind that only other credentials have registered is not found.
+// Kind fetches the definition that describes one kind under one credential, the same
+// entry Kinds lists for that pair.  A kind that only other credentials have registered is
+// not found.
 func (s *Store) Kind(kind string, credential uuid.UUID) (rd dynamic.RunnerDefinition, err error) {
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
 
-	ck := catalogKey{kind: kind, credential: credential}
-	blob, ok := s.catalogLocked()[ck]
-	if !ok || credential == uuid.Nil() {
-		return rd, fmt.Errorf("kind %s is not registered with credential %v: %w", kind, credential, server.ErrNotFound)
+	flat, err := s.catalogLocked()
+	if err != nil {
+		return rd, err
 	}
-	return catalogEntry(ck, blob)
+	rd, ok := flat[catalogKey{kind: kind, credential: credential}]
+	if !ok || credential == uuid.Nil() {
+		return dynamic.RunnerDefinition{}, fmt.Errorf("kind %s is not registered with credential %v: %w", kind, credential, server.ErrNotFound)
+	}
+	return rd, nil
 }
 
 // Ingesters lists every ingester record that has ever registered, newest first, with the

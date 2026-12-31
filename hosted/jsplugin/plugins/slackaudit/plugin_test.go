@@ -985,7 +985,7 @@ func TestConfiguration(t *testing.T) {
 		got["Lookback"] != int64(168) || got["Requests-Per-Minute"] != int64(30) || got["Request-Interval"] != int64(300) {
 		t.Fatalf("defaults %v", got)
 	}
-	if len(m.HTTP.AllowedHosts) != 1 || m.HTTP.AllowedHosts[0] != "{host:Base-URL}" || !m.Singleton || m.Kind != "SlackAudit" ||
+	if len(m.HTTP.AllowedHosts) != 1 || m.HTTP.AllowedHosts[0] != "{host:Base-URL}" || m.Kind != "SlackAudit" ||
 		m.ID != "slackaudit.ingesters.gravwell.io" || len(m.Streams) != 1 || m.Streams[0] != "audit" {
 		t.Fatalf("manifest %+v", m)
 	}

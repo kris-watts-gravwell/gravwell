@@ -179,6 +179,10 @@ type RunnerMetadata struct {
 	Documentation []DocLink              `json:"documentation,omitempty"` // links to integration guides or ingester documentation
 	Version       types.CanonicalVersion `json:"version,omitzero"`        // the plugin's own version, zero when it does not declare one
 	Description   string                 `json:"description,omitempty"`   // one sentence on what the ingester collects, for a picker to show next to its name
+
+	// Plugin is set when the kind is run from a delivered plugin rather than from code
+	// compiled into the ingester, see PluginSource.  It is nil for a compiled-in kind.
+	Plugin *PluginSource `json:"plugin,omitempty"`
 }
 
 // MetadataProvider is an OPTIONAL interface a plugin config may implement to describe

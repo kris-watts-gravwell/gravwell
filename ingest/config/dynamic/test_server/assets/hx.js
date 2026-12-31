@@ -44,6 +44,9 @@
 		// a form sends its own fields, anything else sends nothing
 		var form = el.tagName === 'FORM' ? el : el.closest('form');
 		if (!form) return null;
+		// a form that carries a file is sent as it stands, the browser writes the
+		// multipart body and its boundary; everything else is sent urlencoded
+		if (form.enctype === 'multipart/form-data') return new FormData(form);
 		return new URLSearchParams(new FormData(form));
 	}
 
@@ -54,8 +57,12 @@
 		var opts = { method: method, headers: {} };
 		if (method === 'POST') {
 			var b = body(el);
-			opts.body = b ? b.toString() : '';
-			opts.headers['Content-Type'] = 'application/x-www-form-urlencoded';
+			if (b instanceof FormData) {
+				opts.body = b; // the Content-Type is the browser's to set, it holds the boundary
+			} else {
+				opts.body = b ? b.toString() : '';
+				opts.headers['Content-Type'] = 'application/x-www-form-urlencoded';
+			}
 		}
 		fetch(url, opts).then(function (resp) {
 			var refresh = resp.headers.get('X-Refresh');

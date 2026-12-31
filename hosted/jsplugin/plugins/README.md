@@ -98,7 +98,6 @@ for (const rec of page) gw.emit("users", rec, rec.updated_at, values);
   "id": "thinkst.ingesters.gravwell.io",
   "version": "1.0.0",
   "description": "One sentence on what it collects.",
-  "singleton": true,
   "sha256": "<written by gwjs pin>",
   "streams": ["incident", "audit"],
   "streamsFrom": "Api",
@@ -116,8 +115,10 @@ for (const rec of page) gw.emit("users", rec, rec.updated_at, values);
 }
 ```
 
-- `kind` is the config section name. `singleton` should be `true` for anything that polls
-  with a cursor.
+- `kind` is the config section name. Every plugin is a singleton: one configuration of it
+  runs on exactly one ingester. That is not something a manifest chooses, and a manifest
+  that carries a `singleton` member is refused like any other member the host does not
+  know.
 - `streams` are the kinds of entry the plugin emits, lower case with dashes, and what it
   names in `gw.emit`. A stream's entries go to the tag
   `<Tag-Prefix or defaultTagPrefix>-<stream>`. The host adds the `Tag-Name`, `Tag-Prefix`

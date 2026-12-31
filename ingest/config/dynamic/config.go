@@ -73,6 +73,22 @@ type Config struct {
 	//frame itself, whatever TLS does.  What is lost is TLS as a second layer, and the HTTP
 	//upgrade request is exposed to anyone in the path.  Prefer installing the CA.
 	Insecure_Skip_TLS_Verify bool
+
+	// Remote_Plugins lets this ingester run plugins a webserver delivers.  It is off
+	// unless this file says otherwise: an install that never asked for delivered code
+	// never runs any, whatever a webserver offers it.
+	Remote_Plugins bool
+	// Plugin_Signing_Key lists the public keys a delivered plugin may be signed with,
+	// each as "ed25519:" and the base64 of the key.  A plugin that no listed key signed
+	// is refused.  The list lives here and nowhere else: nothing a webserver sends adds a
+	// key to it.
+	Plugin_Signing_Key []string
+	// Allow_Unsigned_Plugins runs delivered plugins that no listed key vouches for.  It
+	// makes whoever can upload to the webserver the one who is trusted.
+	Allow_Unsigned_Plugins bool
+	// Plugin_Tag_Prefix restricts the tags a delivered plugin may write to tags that
+	// start with one of these.  Empty leaves a plugin to the tags its configuration names.
+	Plugin_Tag_Prefix []string
 }
 
 // tlsConfig is what the dialer uses on an https:// endpoint.  nil takes the defaults,
@@ -164,6 +180,18 @@ func (c *Config) Verify() (err error) {
 	}
 
 	// the poll interval is optional, but if it is set it has to make sense
+	// a plugin has to be vouched for by somebody.  With delivered plugins on, no key
+	// listed and unsigned ones not allowed, every plugin would be refused, and the
+	// operator would find that out one refusal at a time.
+	if c.Remote_Plugins && len(c.Plugin_Signing_Key) == 0 && !c.Allow_Unsigned_Plugins {
+		return errors.New("Remote-Plugins is set with no Plugin-Signing-Key: list the keys plugins are signed with, or set Allow-Unsigned-Plugins")
+	}
+	for _, p := range c.Plugin_Tag_Prefix {
+		if strings.TrimSpace(p) == `` {
+			return errors.New("an empty Plugin-Tag-Prefix would allow every tag, leave the setting out instead")
+		}
+	}
+
 	if c.Poll_Interval != `` {
 		d, perr := time.ParseDuration(c.Poll_Interval)
 		if perr != nil {
@@ -201,7 +229,8 @@ func (c *Config) Verify() (err error) {
 // configuration and no complaint about the half filled in section meant to turn it on.
 func (c Config) Enabled() bool {
 	if len(c.Webserver) == 0 && c.Credential_File == `` && c.Storage == `` &&
-		c.Class == `` && c.Poll_Interval == `` && !c.Insecure_Skip_TLS_Verify {
+		c.Class == `` && c.Poll_Interval == `` && !c.Insecure_Skip_TLS_Verify &&
+		!c.Remote_Plugins && len(c.Plugin_Signing_Key) == 0 && !c.Allow_Unsigned_Plugins && len(c.Plugin_Tag_Prefix) == 0 {
 		return false
 	}
 	return true // SOMETHING was enabled, so run validate

@@ -191,6 +191,15 @@ func (dcm *DynamicConfigManager) session(sess *rpc.Session) (err error) {
 	tckr := time.NewTicker(dcm.pollInterval)
 	defer tckr.Stop()
 	for {
+		// plugins first: what is loaded decides which kinds there are to declare, and a
+		// plugin that came or went means declaring them again
+		if changed, perr := dcm.syncPlugins(sess); perr != nil {
+			return fmt.Errorf("failed to sync plugins %w", perr)
+		} else if changed {
+			registered = false
+			// whatever runs plugins has to look again, a new version restarts its runners
+			dcm.bump()
+		}
 		if !registered {
 			if err = dcm.sendRegistrations(sess); err == nil {
 				registered = true
@@ -225,9 +234,10 @@ func (dcm *DynamicConfigManager) session(sess *rpc.Session) (err error) {
 // time, so the server replaces rather than merges and a kind that is gone really goes.
 func (dcm *DynamicConfigManager) sendRegistrations(sess *rpc.Session) (err error) {
 	req := RegisterKindsRequest{
-		ID:    dcm.guid,
-		Class: dcm.Class,
-		Kinds: dcm.Kinds(),
+		ID:      dcm.guid,
+		Class:   dcm.Class,
+		Kinds:   dcm.Kinds(),
+		Plugins: dcm.pluginReport(),
 	}
 	ctx, cf := context.WithTimeout(dcm.ctx, callTimeout)
 	defer cf()
@@ -248,9 +258,24 @@ func (dcm *DynamicConfigManager) refresh(sess *rpc.Session) (err error) {
 	}
 	if len(q.Kinds) == 0 {
 		// nothing has been registered yet, asking would only ever return nothing and a
-		// server is entitled to treat an empty kind list as a mistake
+		// server is entitled to treat an empty kind list as a mistake.
+		//
+		// One case is not "yet".  A delivered plugin that was this ingester's only kind
+		// has been withdrawn, by a webserver that was asked, and the runners it was
+		// running are still on disk.  With any other kind left the next answer would
+		// take them away; with none there is no answer coming, so they are taken away
+		// here.  An ingester that simply has not registered anything is left alone:
+		// treating that as "the webserver has nothing for you" would delete every
+		// configuration it was sent before a restart.
+		if dcm.lostLastKind() {
+			if err = dcm.Sync(nil); err != nil {
+				return
+			}
+			return dcm.reportStatus(sess)
+		}
 		return nil
 	}
+	dcm.lostLastKind() // with kinds registered the answer below settles it
 	var set RunnerSet
 	ctx, cf := context.WithTimeout(dcm.ctx, callTimeout)
 	defer cf()

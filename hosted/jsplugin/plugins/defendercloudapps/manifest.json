@@ -4,7 +4,6 @@
   "id": "defendercloudapps.ingesters.gravwell.io",
   "version": "1.0.0",
   "description": "Polls the Microsoft Defender for Cloud Apps REST API for activities and alerts.",
-  "singleton": true,
   "sha256": "d9978aee74da022db84dc1a13184d0429a2c51040f41fbd7b21d260b0831a9d7",
   "streams": ["activity", "alert"],
   "streamsFrom": "Api",

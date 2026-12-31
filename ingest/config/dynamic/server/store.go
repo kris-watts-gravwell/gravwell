@@ -68,9 +68,13 @@ type ProtocolStore interface {
 	// registration would let its holders decide the types, the required members and the
 	// singleton rule of runners that are not theirs.
 	//
-	// Where several records under one credential have registered the kind, the most
-	// recently registered is the one returned.  Holders of one credential are trusted
-	// alike, so that is a choice between equals.
+	// Where several records under one credential have registered the kind, and where a
+	// delivered plugin of the kind is enabled for the credential, which one describes
+	// the kind is DescribeKind's to say and is not the store's to invent: the highest
+	// version, compiled-in code ahead of a plugin at the same version, the newer of two
+	// registrations otherwise.  Holders of one credential are trusted alike, so among
+	// registrations that is a choice between equals, and a plugin is described by the
+	// manifest the server holds.  A store that holds no plugins passes DescribeKind none.
 	//
 	// It is here rather than on Store because the protocol half reads it: whether a runner
 	// is a singleton is this registration's word, see Singleton.

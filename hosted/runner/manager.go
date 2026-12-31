@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"time"
 	"uuid"
 
@@ -61,6 +62,29 @@ type runtimeManager struct {
 	lgr      *log.Logger
 	mp       map[uuid.UUID]wrappedRunner
 	children map[string]struct{} // child keys currently registered on the ingest muxer
+
+	// plugins is delivered plugins, nil unless the configuration file asks for them.
+	plugins *pluginRuntime
+}
+
+// builders is everything there is to run: a builder for each configuration of a kind
+// compiled into this ingester, then one for each configuration of a delivered plugin's
+// kind.  A kind is one or the other, never both: when a delivered plugin has taken the
+// place of a compiled-in kind, the dynamic configuration manager keeps that kind's
+// delivered configurations out of the config the first half is built from.
+func (rm *runtimeManager) builders(c *cfgType) iter.Seq2[string, plugins.IngesterBuilder] {
+	return func(yield func(string, plugins.IngesterBuilder) bool) {
+		for name, b := range c.Builders() {
+			if !yield(name, b) {
+				return
+			}
+		}
+		for name, b := range rm.plugins.builders() {
+			if !yield(name, b) {
+				return
+			}
+		}
+	}
 }
 
 func newRuntimeManager(igst *ingest.IngestMuxer, sh *storage.BoltHandler, lg *log.Logger) (r *runtimeManager, err error) {
@@ -105,7 +129,7 @@ func (rm *runtimeManager) createRunners(c *cfgType, ib base.IngesterBase) (err e
 	if c == nil {
 		return fmt.Errorf("nil config, can't create runners")
 	}
-	for name, builder := range c.Builders() {
+	for name, builder := range rm.builders(c) {
 		if err = rm.createRunner(name, builder); err != nil {
 			if errors.Is(err, errExists) {
 				continue // just skip it
@@ -231,7 +255,7 @@ func (rm *runtimeManager) reloadIngesters(nc *cfgType) (err error) {
 	var es struct{}                 // empt value to assign into the membership struct
 
 	// step 1 is check if there are any new ingesters that we can easily just start or restart
-	for name, builder := range nc.Builders() {
+	for name, builder := range rm.builders(nc) {
 		guid := builder.UUID()
 		newSet[guid.String()] = es
 
