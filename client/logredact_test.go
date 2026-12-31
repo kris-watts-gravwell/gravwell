@@ -102,7 +102,7 @@ func secretCases() []secretCase {
 			covers:  typeOf[types.TokenFull](),
 			answers: map[string]string{"POST /api/tokens": `{"ID":"t1","Name":"ci-token","Value":"` + value + `"}`},
 			do: func(c *Client) (any, error) {
-				return c.CreateToken(types.Token{CommonFields: types.CommonFields{Name: "ci-token"}})
+				return c.CreateToken(types.Token{Name: "ci-token"})
 			},
 			got:    []string{value},
 			logged: []string{"/api/tokens", "ci-token", withheld},
@@ -120,7 +120,7 @@ func secretCases() []secretCase {
 			covers:  typeOf[types.SecretCreate](),
 			answers: map[string]string{"POST /api/secrets": `{"ID":"s1","Name":"db-password"}`},
 			do: func(c *Client) (any, error) {
-				return c.CreateSecret(types.SecretCreate{CommonFields: types.CommonFields{Name: "db-password"}, Value: value})
+				return c.CreateSecret(types.SecretCreate{Name: "db-password", Value: value})
 			},
 			sent:   []string{value},
 			logged: []string{"WEB REQ POST /api/secrets", "db-password", withheld},
@@ -342,7 +342,7 @@ func TestSecretsStayOutOfTheObjectLog(t *testing.T) {
 			}
 			for _, s := range slices.Concat(tc.sent, tc.got, tc.banned) {
 				// a secret with a line break is escaped in the log, so look for each of its lines
-				for _, part := range strings.Split(strings.TrimSpace(s), "\n") {
+				for part := range strings.SplitSeq(strings.TrimSpace(s), "\n") {
 					if spy.holds(part) {
 						t.Errorf("%q reached the object log:\n%s", part, strings.Join(spy.seen, "\n"))
 					}
@@ -407,8 +407,8 @@ func TestRedact(t *testing.T) {
 	})
 
 	t.Run("a value, a pointer and a slice", func(t *testing.T) {
-		tf := types.TokenFull{Value: value}
-		tf.Name = "ci-token"
+		tf := types.TokenFull{Value: value,
+			Name: "ci-token"}
 		for _, v := range []any{tf, &tf, []types.TokenFull{tf}, &[]types.TokenFull{tf, tf}, []*types.TokenFull{&tf}} {
 			red, ok := redact(v)
 			got := asJSON(red)
@@ -495,7 +495,7 @@ func TestRedact(t *testing.T) {
 func TestClientLogIsRedacting(t *testing.T) {
 	_, c, spy := newSpied(t)
 	c.objLog.Log("WEB RECV", "/somewhere", &types.TokenFull{Value: value})
-	c.objLog.Log("WEB RECV", "/somewhere", types.Secret{CommonFields: types.CommonFields{Name: "kept"}})
+	c.objLog.Log("WEB RECV", "/somewhere", types.Secret{Name: "kept"})
 	if spy.holds(value) || !spy.holds(withheld) || !spy.holds("kept") {
 		t.Fatalf("logged %v", spy.seen)
 	}

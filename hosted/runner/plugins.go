@@ -41,6 +41,7 @@ type pluginRuntime struct {
 	dyn    dynamic.Manager
 	lgr    *log.Logger
 	dir    string
+	opts   jsplugin.InstanceOptions // what this ingester's configuration allows every plugin
 
 	// the engine is started the first time a plugin actually has something to run, not
 	// when the runner starts: an ingester that is allowed delivered plugins and has been
@@ -71,13 +72,45 @@ func newPluginRuntime(cfg dynamic.Config, dyn dynamic.Manager, lgr *log.Logger) 
 		return nil, err
 	}
 	pr := &pluginRuntime{dyn: dyn, lgr: lgr, dir: filepath.Join(cfg.Storage, pluginDir)}
-	if pr.loader, err = delivery.NewLoader(delivery.Options{Dir: pr.dir, Trust: trust, TagPrefixes: cfg.Plugin_Tag_Prefix}); err != nil {
+	pr.opts.HTTP.AllowPrivate = cfg.Plugin_Allow_Private_Addresses
+	if pr.loader, err = delivery.NewLoader(delivery.Options{
+		Dir:         pr.dir,
+		Trust:       trust,
+		TagPrefixes: cfg.Plugin_Tag_Prefix,
+		CheckSource: pr.checkSource,
+		CheckConfig: pr.checkConfig,
+	}); err != nil {
 		return nil, err
 	}
 	if err = dyn.SetPluginLoader(pr.loader); err != nil {
 		return nil, err
 	}
 	return pr, nil
+}
+
+// checkSource is the loader asking whether a plugin that was just fetched parses.
+func (pr *pluginRuntime) checkSource(p *jsplugin.Plugin) error {
+	host, err := pr.engine()
+	if err != nil {
+		return err
+	}
+	return host.CheckSource(context.Background(), p)
+}
+
+// checkConfig is the loader asking whether a plugin loads with a configuration.
+//
+// An engine that will not start is not the configuration's fault, and refusing it takes
+// the configuration off the disk, so that is left to be logged by builders.
+func (pr *pluginRuntime) checkConfig(ctx context.Context, p *jsplugin.Plugin, cfg *jsplugin.Config, name string) error {
+	host, err := pr.engine()
+	if err != nil {
+		return nil
+	}
+	j, err := host.NewJob(ctx, p, cfg, name, pr.opts)
+	if err != nil {
+		return err
+	}
+	return j.Close()
 }
 
 // engine is the JavaScript host, started on first use.
@@ -124,7 +157,7 @@ func (pr *pluginRuntime) builders() iter.Seq2[string, plugins.IngesterBuilder] {
 				pr.lgr.Error("delivered plugins cannot run", log.KVErr(err))
 				return
 			}
-			if !yield(run.Name, host.NewBuilder(ld.Plugin, cfg, run.Name, jsplugin.InstanceOptions{})) {
+			if !yield(run.Name, host.NewBuilder(ld.Plugin, cfg, run.Name, pr.opts)) {
 				return
 			}
 		}

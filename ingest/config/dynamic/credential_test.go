@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -987,12 +988,7 @@ func (cs *controlServer) registered(id uuid.UUID) bool {
 func (cs *controlServer) wasVerified(cred uuid.UUID) bool {
 	cs.mtx.Lock()
 	defer cs.mtx.Unlock()
-	for _, id := range cs.verified {
-		if id == cred {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(cs.verified, cred)
 }
 
 // startManager runs a manager against one endpoint with the credential in data.

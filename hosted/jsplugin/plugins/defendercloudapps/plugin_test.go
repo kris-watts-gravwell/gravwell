@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -250,9 +251,7 @@ func (p *portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				filters := map[string]map[string]float64{}
 				for name, ops := range req.Body.Filters {
 					filters[name] = map[string]float64{}
-					for op, v := range ops {
-						filters[name][op] = v
-					}
+					maps.Copy(filters[name], ops)
 				}
 				filters[sortField]["gte"] = float64(next)
 				resp["hasNext"], resp["nextQueryFilters"] = true, filters
@@ -334,9 +333,7 @@ func start(t *testing.T, p *portal, values map[string]any) *jstest.Harness {
 		t.Cleanup(p.srv.Close)
 	}
 	vals := map[string]any{"Api-URL": p.srv.URL + p.prefix, "Api-Token": "tok", "Requests-Per-Minute": 6000}
-	for k, v := range values {
-		vals[k] = v
-	}
+	maps.Copy(vals, values)
 	return jstest.New(t, ".", vals)
 }
 
@@ -625,7 +622,7 @@ func TestLongPassStartsAgain(t *testing.T) {
 	base := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Hour)
 	p := &portal{pageSize: 100}
 	const total = 1150
-	for i := 0; i < total; i++ {
+	for i := range total {
 		p.alerts = append(p.alerts, alert(fmt.Sprintf("al%04d", i), base.Add(time.Duration(i)*10*time.Millisecond)))
 	}
 	h := start(t, p, map[string]any{"Api": []string{"alert"}})

@@ -49,7 +49,7 @@ func listPools() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions:     scaffold.CommonOptions{Requirements: adminOnly},
+			Requirements:      adminOnly,
 			QueryOptionsFlags: limitOnly,
 			EmptyMessage:      "no ingester is in a pool",
 		})
@@ -92,16 +92,14 @@ func setPools() action.Pair {
 			return []scaffold.Result{ok("ingester %s is now in pools: %s", id, strings.Join(cleanAll(stored), ", "))}, nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage:   "set " + ft.Mandatory("UUID") + " " + ft.MutuallyExclusive(ft.VariadicArgs("pool", true), "--"+clearFlag),
-				Example: "set 5f1d9e4c-2b1a-4c1e-9d3e-7a2b8c9d0e1f east edge",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.Bool(clearFlag, false, "take the ingester out of every pool")
-					return fs
-				},
-				Requirements: adminOnly,
+			Usage:   "set " + ft.Mandatory("UUID") + " " + ft.MutuallyExclusive(ft.VariadicArgs("pool", true), "--"+clearFlag),
+			Example: "set 5f1d9e4c-2b1a-4c1e-9d3e-7a2b8c9d0e1f east edge",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.Bool(clearFlag, false, "take the ingester out of every pool")
+				return fs
 			},
+			Requirements: adminOnly,
 			ValidateArgs: func(fs *pflag.FlagSet) (string, error) {
 				clear, err := fs.GetBool(clearFlag)
 				clilog.GetFlag(err)

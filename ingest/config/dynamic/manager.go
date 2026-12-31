@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -90,6 +91,8 @@ type registeredKind struct {
 	// verify is set for a kind run from a delivered plugin, and stands where the config
 	// type's own Verify and VerifyRemote stand for a compiled-in kind, see PluginKind.
 	verify func(cfg any) error
+	// try is the plugin's Try, see PluginKind.
+	try func(ctx context.Context, name string, cfg any) error
 }
 
 type NopManager struct {
@@ -268,6 +271,7 @@ func (n *NopManager) validateLocked(rd RunnerDefinition) (err error) {
 	}()
 	var rk registeredKind
 	var ok bool
+	var cfg any
 	if rk, ok = n.lookupKindLocked(rd.Kind); !ok {
 		return fmt.Errorf("%w %q", ErrUnknownKind, rd.Kind)
 	} else if rk.typ == nil || rk.typ.Kind() != reflect.Struct {
@@ -275,8 +279,37 @@ func (n *NopManager) validateLocked(rd RunnerDefinition) (err error) {
 		// refusing to run it on those grounds would be worse than running it
 		return nil
 	}
+	if cfg, err = probeConfig(rk, rd); err != nil {
+		return
+	}
+	// a kind run from a delivered plugin has its checks handed over with it
+	if rk.verify != nil {
+		if err = rk.verify(cfg); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidRunner, err)
+		}
+		return nil
+	}
+	// Verify is optional, a plugin that does not have one has nothing further to say
+	if v, ok := cfg.(interface{ Verify() error }); ok {
+		if err = v.Verify(); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidRunner, err)
+		}
+	}
+	// and so is the stricter word a plugin may have for a configuration that did not
+	// come from this host.  After Verify, so it sees the defaults Verify filled in.
+	if v, ok := cfg.(RemoteVerifier); ok {
+		if err = v.VerifyRemote(); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidRunner, err)
+		}
+	}
+	return nil
+}
+
+// probeConfig loads a definition into a value of its kind's config type, by way of the
+// config file section it would be written as, and returns a pointer to it.
+func probeConfig(rk registeredKind, rd RunnerDefinition) (cfg any, err error) {
 	if err = declaredOnly(rk.RunnerDefinition, rd); err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalidRunner, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidRunner, err)
 	}
 
 	// render under the substitute section name, see validationSection
@@ -287,7 +320,7 @@ func (n *NopManager) validateLocked(rd RunnerDefinition) (err error) {
 	}
 	var blob string
 	if blob, err = probe.INI(); err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalidRunner, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidRunner, err)
 	}
 
 	// struct{ Runner map[string]*T }, which is the shape gcfg maps a named section onto
@@ -296,41 +329,19 @@ func (n *NopManager) validateLocked(rd RunnerDefinition) (err error) {
 		Type: reflect.MapOf(reflect.TypeFor[string](), reflect.PointerTo(rk.typ)),
 	}}))
 	if err = config.LoadConfigBytes(holder.Interface(), []byte(blob)); err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalidRunner, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidRunner, err)
 	}
 
 	// exactly one subsection went in, so exactly one should have come back out
 	set := holder.Elem().Field(0)
 	if set.Len() != 1 {
-		return fmt.Errorf("%w: produced %d configurations, want 1", ErrInvalidRunner, set.Len())
+		return nil, fmt.Errorf("%w: produced %d configurations, want 1", ErrInvalidRunner, set.Len())
 	}
-	for _, k := range set.MapKeys() {
-		cur := set.MapIndex(k)
-		if cur.IsNil() {
-			return fmt.Errorf("%w: produced no configuration", ErrInvalidRunner)
-		}
-		// a kind run from a delivered plugin has its checks handed over with it
-		if rk.verify != nil {
-			if err = rk.verify(cur.Interface()); err != nil {
-				return fmt.Errorf("%w: %w", ErrInvalidRunner, err)
-			}
-			continue
-		}
-		// Verify is optional, a plugin that does not have one has nothing further to say
-		if v, ok := cur.Interface().(interface{ Verify() error }); ok {
-			if err = v.Verify(); err != nil {
-				return fmt.Errorf("%w: %w", ErrInvalidRunner, err)
-			}
-		}
-		// and so is the stricter word a plugin may have for a configuration that did not
-		// come from this host.  After Verify, so it sees the defaults Verify filled in.
-		if v, ok := cur.Interface().(RemoteVerifier); ok {
-			if err = v.VerifyRemote(); err != nil {
-				return fmt.Errorf("%w: %w", ErrInvalidRunner, err)
-			}
-		}
+	cur := set.MapIndex(set.MapKeys()[0])
+	if cur.IsNil() {
+		return nil, fmt.Errorf("%w: produced no configuration", ErrInvalidRunner)
 	}
-	return nil
+	return cur.Interface(), nil
 }
 
 // Kinds returns a copy of the registered kinds, safe to read while a sync is running.
@@ -722,9 +733,7 @@ func (dcm *DynamicConfigManager) Load(v any) (err error) {
 	// higher version has taken its place.
 	dcm.mtx.Lock()
 	pluginKinds := make(map[string]PluginKind, len(dcm.plug.kinds))
-	for kind, pk := range dcm.plug.kinds {
-		pluginKinds[kind] = pk
-	}
+	maps.Copy(pluginKinds, dcm.plug.kinds)
 	dcm.mtx.Unlock()
 	var pluginRunners []PluginRunner
 

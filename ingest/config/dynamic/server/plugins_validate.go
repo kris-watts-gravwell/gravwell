@@ -87,10 +87,8 @@ func pluginOf(kind, id, version string) (PluginVersion, dynamic.PluginPackage) {
 		Metadata:  &dynamic.RunnerMetadata{Description: `plugin ` + version},
 	}
 	return PluginVersion{
-		PluginInfo: dynamic.PluginInfo{
-			Kind: kind, ID: id, Version: version, Digest: hex.EncodeToString(sum[:]),
-			Engine: suiteEngine, API: 1, Size: len(pkg.Manifest) + len(pkg.Source),
-		},
+		Kind: kind, ID: id, Version: version, Digest: hex.EncodeToString(sum[:]),
+		Engine: suiteEngine, API: 1, Size: len(pkg.Manifest) + len(pkg.Source),
 		Prototype: proto,
 	}, pkg
 }

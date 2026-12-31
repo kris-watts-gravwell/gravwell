@@ -141,7 +141,10 @@ func ConfigFromStruct(m *Manifest, v any) (*Config, error) {
 	}
 	values := make(map[string]any, rv.NumField())
 	for i := 0; i < rv.NumField(); i++ {
-		if fv := rv.Field(i); !fv.IsZero() {
+		if fv := rv.Field(i); !fv.IsZero() { // a pointer to a zero is a zero somebody set
+			if fv.Kind() == reflect.Pointer {
+				fv = fv.Elem()
+			}
 			values[rv.Type().Field(i).Name] = fv.Interface()
 		}
 	}
@@ -477,7 +480,7 @@ func hostOf(val string) (host, port string, err error) {
 		return ``, ``, errors.New("no host")
 	}
 	if ip := net.ParseIP(host); ip == nil {
-		for _, l := range strings.Split(host, `.`) {
+		for l := range strings.SplitSeq(host, `.`) {
 			if !validHostFragment(l) {
 				return ``, ``, errors.New("not a valid host name")
 			}

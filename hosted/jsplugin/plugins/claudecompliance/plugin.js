@@ -32,6 +32,7 @@ const SHARD_ENTRIES = 2000; // a stored map is split into shards of at most this
 const SHARD_CHARS = 340000; // and at most this many characters, which is under the 1 MiB a state value may be
 const MAX_SHARD_BITS = 7; // at most 128 shards, 256,000 entries
 const CACHE_ENTRIES = 100000; // manifest entries kept in memory between polls
+const HASH_SLICE = 32768; // characters hashed between two returns to the host
 
 /**
  * @typedef {object} Dataset
@@ -712,6 +713,50 @@ function identity(row, alternatives) {
   return null;
 }
 
+let hashed = 0; // characters hashed since plugin code last returned to the host
+
+/**
+ * sha is SHA-256 in hex.  It runs in the interpreter and takes seconds for a megabyte, so a
+ * long text is hashed in slices with a return to the host in between, which is what the
+ * time limit on plugin code counts from, and the slices' digests are hashed again.
+ * @param {string} text
+ */
+async function sha(text) {
+  let acc = "";
+  for (let i = 0; i === 0 || i < text.length; i += HASH_SLICE) {
+    if (hashed >= HASH_SLICE) {
+      hashed = 0;
+      if (await gw.sleep(0)) throw new Halt(-1, "stopping");
+    }
+    const part = text.slice(i, i + HASH_SLICE);
+    hashed += part.length;
+    acc += gw.util.sha256Hex(part);
+  }
+  return acc.length === 64 ? acc : gw.util.sha256Hex(acc);
+}
+
+/** @param {string} text */
+function tooLarge(text) {
+  const max = gw.limits.maxEntryBytes;
+  return text.length > max || (text.length * 3 > max && gw.util.utf8Encode(text).length > max);
+}
+
+/**
+ * marker stands in for a record too large to be an entry: what identifies the record, and
+ * why it is not there.  Failing instead would stop the dataset at that record for good.
+ * @param {Unit} u @param {any} row @param {string} text
+ */
+function marker(u, row, text) {
+  gw.log.warn("record is too large, wrote a marker entry", { dataset: u.name, chars: text.length });
+  /** @type {Record<string, any>} */
+  const out = {};
+  for (const f of [...u.d.id.flat(), u.d.time ?? "id"]) {
+    if (typeof row[f] === "string" && row[f].length <= MAX_ID_CHARS) out[f] = row[f];
+  }
+  out._gravwell = { reason: "Compliance record exceeds the entry size limit", limit: gw.limits.maxEntryBytes };
+  return JSON.stringify(out);
+}
+
 // ------------------------------------------------------------------------------ one page
 
 /** The children seen so far in the current listing of a root, for ABSENCE_TRACKED roots.  @type {Map<string, {started: string, seen: Set<string>}>} */
@@ -825,8 +870,8 @@ async function step(u, root, wl, keep) {
     // is told from its last version by a digest; so is anything without an ID.
     let key = identity(row, d.id);
     let digest = "";
-    if (key === null) key = "#" + gw.util.sha256Hex(text).slice(0, 32);
-    else if (!d.event) digest = gw.util.sha256Hex(text).slice(0, 16);
+    if (key === null) key = "#" + (await sha(text)).slice(0, 32);
+    else if (!d.event) digest = (await sha(text)).slice(0, 16);
     recs.push({ row, text, key, digest });
     if (kids.length > 0) candidates(u, row, digest || key, found);
   }
@@ -911,10 +956,7 @@ async function step(u, root, wl, keep) {
       man.set(r.key, r.digest);
     }
     if (unchanged) continue;
-    const data = r.text;
-    if (data.length > gw.limits.maxEntryBytes || (data.length * 3 > gw.limits.maxEntryBytes && gw.util.utf8Encode(data).length > gw.limits.maxEntryBytes)) {
-      throw new Error("Compliance record for " + u.name + " is larger than an entry can be");
-    }
+    const data = tooLarge(r.text) ? marker(u, r.row, r.text) : r.text;
     out.push([data, Number.isNaN(t) ? now : r.row[/** @type {string} */ (d.time)]]);
   }
 

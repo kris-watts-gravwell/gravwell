@@ -113,15 +113,13 @@ func listKinds() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Example: "list --credential edge-hosts",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.String(flagCredential, "", "list only the kinds registered with this credential, by ID or name")
-					return fs
-				},
-				Requirements: adminOnly,
+			Example: "list --credential edge-hosts",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.String(flagCredential, "", "list only the kinds registered with this credential, by ID or name")
+				return fs
 			},
+			Requirements:      adminOnly,
 			DefaultColumns:    []string{"Kind", "Credential", "Singleton", "Source", "Version", "Variables", "Required"},
 			QueryOptionsFlags: limitOnly,
 			EmptyMessage:      "no ingester has registered a kind",
@@ -224,17 +222,15 @@ func getKinds() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:     "get",
-				Usage:   "get --" + flagCredential + "=" + ft.Mandatory("credential") + " " + ft.Mandatory("kind") + " " + ft.Optional("kind ..."),
-				Example: "get --credential edge-hosts Okta",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.String(flagCredential, "", "the credential whose registration of the kind to show, by ID or name")
-					return fs
-				},
-				Requirements: adminOnly,
+			Use:     "get",
+			Usage:   "get --" + flagCredential + "=" + ft.Mandatory("credential") + " " + ft.Mandatory("kind") + " " + ft.Optional("kind ..."),
+			Example: "get --credential edge-hosts Okta",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.String(flagCredential, "", "the credential whose registration of the kind to show, by ID or name")
+				return fs
 			},
+			Requirements:   adminOnly,
 			DefaultColumns: []string{"Kind", "Name", "Type", "Required", "Enum", "Description"},
 			Pretty: func(fs *pflag.FlagSet, _ []string, _ map[string]string, _ scaffoldlist.DataParameters) (string, error) {
 				kinds, cred, err := fetchKinds(fs)

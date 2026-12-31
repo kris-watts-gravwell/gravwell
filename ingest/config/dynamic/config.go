@@ -89,6 +89,12 @@ type Config struct {
 	// Plugin_Tag_Prefix restricts the tags a delivered plugin may write to tags that
 	// start with one of these.  Empty leaves a plugin to the tags its configuration names.
 	Plugin_Tag_Prefix []string
+	// Plugin_Allow_Private_Addresses lets delivered plugins connect to loopback, private
+	// and other addresses that are not on the public internet.  It is for collecting from
+	// something inside the network, and off unless this file says otherwise: with it on,
+	// whoever can configure a delivered plugin can have it talk to what this host can
+	// reach, within the hosts its manifest allows.
+	Plugin_Allow_Private_Addresses bool
 }
 
 // tlsConfig is what the dialer uses on an https:// endpoint.  nil takes the defaults,
@@ -230,7 +236,8 @@ func (c *Config) Verify() (err error) {
 func (c Config) Enabled() bool {
 	if len(c.Webserver) == 0 && c.Credential_File == `` && c.Storage == `` &&
 		c.Class == `` && c.Poll_Interval == `` && !c.Insecure_Skip_TLS_Verify &&
-		!c.Remote_Plugins && len(c.Plugin_Signing_Key) == 0 && !c.Allow_Unsigned_Plugins && len(c.Plugin_Tag_Prefix) == 0 {
+		!c.Remote_Plugins && len(c.Plugin_Signing_Key) == 0 && !c.Allow_Unsigned_Plugins && len(c.Plugin_Tag_Prefix) == 0 &&
+		!c.Plugin_Allow_Private_Addresses {
 		return false
 	}
 	return true // SOMETHING was enabled, so run validate

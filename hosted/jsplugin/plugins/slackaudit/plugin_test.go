@@ -11,6 +11,7 @@ package slackaudit
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -169,9 +170,7 @@ func start(t *testing.T, s *slack, values map[string]any, opts ...jstest.Options
 func startAt(t *testing.T, base string, values map[string]any, opts ...jstest.Options) *jstest.Harness {
 	t.Helper()
 	vals := map[string]any{"Base-URL": base, "Api-Token": "tok", "Requests-Per-Minute": 10000}
-	for k, v := range values {
-		vals[k] = v
-	}
+	maps.Copy(vals, values)
 	return jstest.New(t, ".", vals, opts...)
 }
 
@@ -233,7 +232,7 @@ func wantIDs(t *testing.T, ents []jstest.Entry, want ...string) {
 // five returns a server with five records, r0 the newest, served two to a page.
 func five(now int64) *slack {
 	s := &slack{pageSize: 2}
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		s.records = append(s.records, rec(fmt.Sprintf("r%d", i), now-1000-int64(i)*10))
 	}
 	return s
@@ -366,7 +365,7 @@ func TestManyRecordsAcrossLedgerChunks(t *testing.T) {
 	// than one batch
 	now := time.Now().Unix()
 	s := &slack{}
-	for i := 0; i < 1200; i++ {
+	for i := range 1200 {
 		s.records = append(s.records, record{ts: now - 80 - int64(i/8), raw: json.RawMessage(fmt.Sprintf(`{"id":"m%d","date_create":%d}`, i, now-80-int64(i/8)))})
 	}
 	h := start(t, s, nil)
@@ -402,7 +401,7 @@ func TestLedgerWrapsAndReloads(t *testing.T) {
 	const n = 10300
 	now := time.Now().Unix()
 	s := &slack{}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		ts := now - 4000 - int64(i)
 		s.records = append(s.records, record{ts: ts, raw: json.RawMessage(fmt.Sprintf(`{"id":"w%d","date_create":%d}`, i, ts))})
 	}
@@ -413,7 +412,7 @@ func TestLedgerWrapsAndReloads(t *testing.T) {
 	// it stays ten values of a thousand IDs: the eleventh thousand took the place of the first
 	st := h.RT.State()
 	total := 0
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		var c struct {
 			Q int      `json:"q"`
 			V []string `json:"v"`
@@ -706,13 +705,13 @@ func TestInvalidCursorRestartsTheWindow(t *testing.T) {
 		return true
 	}
 	h = start(t, s, nil)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		if d := h.MustPoll(); d != 0 {
 			t.Fatalf("poll %d: delay %v", i, d)
 		}
 	}
 	was := h.RT.State()
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if _, err := h.Poll(); err == nil || !strings.Contains(err.Error(), "rejected the pagination cursor on walk 3") {
 			t.Fatalf("poll %d: %v", i, err)
 		}
@@ -766,12 +765,12 @@ func TestCursorLoopRestartsTheWindow(t *testing.T) {
 		return true
 	}
 	h = start(t, s, nil)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		if d := h.MustPoll(); d != 0 {
 			t.Fatalf("poll %d: delay %v", i, d)
 		}
 	}
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if _, err := h.Poll(); err == nil || !strings.Contains(err.Error(), "repeated a pagination cursor on walk 3") {
 			t.Fatalf("poll %d: %v", i, err)
 		}
@@ -800,7 +799,7 @@ func TestOversizedPageAsksForFewerRecords(t *testing.T) {
 		AllowPrivate: true, AllowInsecureHTTP: true, RatePerSecond: -1, MaxResponseBytes: 1500}}}
 	s := &slack{}
 	var want []string
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		ts := now - 1000 - int64(i)
 		s.records = append(s.records, record{ts: ts, raw: json.RawMessage(fmt.Sprintf(`{"id":"big%d","date_create":%d,"pad":"%s"}`, i, ts, strings.Repeat("x", 300)))})
 		want = append(want, fmt.Sprintf("big%d", i))
@@ -1003,9 +1002,7 @@ func TestConfiguration(t *testing.T) {
 		{"Api-Token", map[string]any{"Api-Token": "tok\nInjected: header"}},
 	} {
 		vals := map[string]any{"Base-URL": srv.URL, "Api-Token": "tok"}
-		for k, v := range tc.vals {
-			vals[k] = v
-		}
+		maps.Copy(vals, tc.vals)
 		if _, err := jstest.Build(t, p, vals); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%v: %v", tc.vals, err)
 		}

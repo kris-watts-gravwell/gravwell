@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gravwell/gravwell/v4/hosted/jsplugin/bundle"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
@@ -63,7 +64,9 @@ func TestARefusedUpgradeKeepsTheOldVersion(t *testing.T) {
 		if kinds, _ = newLoader(t, dir, trust).Cached(); len(kinds) != 1 || kinds[0].Definition.Metadata.Plugin.Digest != v1.Digest() {
 			t.Errorf("%s: the old version was not kept on disk", name)
 		}
-		// and the next good offer replaces it
+		// and the next good offer replaces it.  This one is told from the refused one by
+		// nothing but time, see TestARefusedPluginIsNotFetchedAgain.
+		l.now = func() time.Time { return time.Now().Add(2 * retryRefused) }
 		if kinds, statuses = l.Sync([]dynamic.PluginInfo{offer(t, next)}, serving(goodKey).fetch); len(kinds) != 1 ||
 			kinds[0].Definition.Metadata.Plugin.Digest != next.Digest() || len(statuses) != 1 {
 			t.Errorf("%s: a good upgrade did not take over: %+v", name, statuses)

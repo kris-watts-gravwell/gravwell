@@ -118,8 +118,11 @@ type PluginStatus struct {
 	State string // PluginLoaded, PluginRefused or PluginSuperseded
 	// Error is why a refused plugin was refused, and empty otherwise.
 	Error string `json:",omitempty"`
-	// CompiledVersion is the version of the compiled-in plugin that is being run instead
-	// of a superseded one, and empty otherwise.
+	// CompiledVersion is the version of the compiled-in plugin of the same kind, and empty
+	// when there is none to speak of.  Beside a superseded plugin it is what is being run
+	// instead.  Beside a loaded one it is what the plugin has taken the place of, and what
+	// runs again when the plugin goes; a compiled-in plugin that declares no version is
+	// then 0.0.0, so that empty always means there is nothing to go back to.
 	CompiledVersion string `json:",omitempty"`
 	// Trusted says a key listed in the ingester's own configuration signed the plugin.
 	// It is not "has a signature": a plugin signed by a key the ingester does not list is

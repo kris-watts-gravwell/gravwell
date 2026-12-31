@@ -70,7 +70,7 @@ func listCredentials() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions:     scaffold.CommonOptions{Requirements: adminOnly},
+			Requirements:      adminOnly,
 			DefaultColumns:    []string{"ID", "Name", "IssuedAt", "RevokedAt", "Fingerprint"},
 			QueryOptionsFlags: limitOnly,
 			EmptyMessage:      "no ingester credentials exist; create one with `ingesters credentials create`",
@@ -100,11 +100,9 @@ func getCredentials() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:          "get",
-				Example:      "get edge-hosts",
-				Requirements: adminOnly,
-			},
+			Use:          "get",
+			Example:      "get edge-hosts",
+			Requirements: adminOnly,
 			Pretty: func(fs *pflag.FlagSet, _ []string, _ map[string]string, _ scaffoldlist.DataParameters) (string, error) {
 				creds, err := fetchCredentials(fs.Args())
 				if err != nil {
@@ -237,11 +235,9 @@ func createCredential() action.Pair {
 			return describeSaved("created", ic, path), "", nil
 		},
 		scaffoldcreate.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Long:         "Create a named ingester credential and write its file. " + credentialFileHelp,
-				Example:      "create --name edge-hosts --path /secure/edge-hosts.pem",
-				Requirements: adminOnly,
-			},
+			Long:               "Create a named ingester credential and write its file. " + credentialFileHelp,
+			Example:            "create --name edge-hosts --path /secure/edge-hosts.pem",
+			Requirements:       adminOnly,
 			IDIsSuccessMessage: true,
 		})
 }
@@ -265,16 +261,14 @@ func renameCredential() action.Pair {
 			return []scaffold.Result{ok("renamed ingester credential %s to %s (ID: %s)", clean(ic.Name), clean(updated.Name), ic.ID)}, nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage:   "rename --" + ft.Name.Name() + "=" + ft.Mandatory("new name") + " " + ft.Mandatory("credential"),
-				Example: "rename --name branch-offices edge-hosts",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.StringP(ft.Name.Name(), ft.Name.Shorthand(), "", "the credential's new name")
-					return fs
-				},
-				Requirements: adminOnly,
+			Usage:   "rename --" + ft.Name.Name() + "=" + ft.Mandatory("new name") + " " + ft.Mandatory("credential"),
+			Example: "rename --name branch-offices edge-hosts",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.StringP(ft.Name.Name(), ft.Name.Shorthand(), "", "the credential's new name")
+				return fs
 			},
+			Requirements: adminOnly,
 			ValidateArgs: func(fs *pflag.FlagSet) (string, error) {
 				if inv, err := needArgs("credential ID or name", true)(fs); inv != "" || err != nil {
 					return inv, err
@@ -326,18 +320,16 @@ func regenerateCredential() action.Pair {
 			}, nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage:   "regenerate " + ft.Optional("--"+ft.Path.Name()+"=file") + " " + ft.Mandatory("credential"),
-				Example: "regenerate --path /secure/edge-hosts.pem edge-hosts",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.String(ft.Path.Name(), "", "file to write the new credential to. "+
-						"Defaults to the credential's name with .pem, in the working directory. "+
-						"An existing file is never overwritten")
-					return fs
-				},
-				Requirements: adminOnly,
+			Usage:   "regenerate " + ft.Optional("--"+ft.Path.Name()+"=file") + " " + ft.Mandatory("credential"),
+			Example: "regenerate --path /secure/edge-hosts.pem edge-hosts",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.String(ft.Path.Name(), "", "file to write the new credential to. "+
+					"Defaults to the credential's name with .pem, in the working directory. "+
+					"An existing file is never overwritten")
+				return fs
 			},
+			Requirements: adminOnly,
 			ValidateArgs: needArgs("credential ID or name", true),
 		})
 }
@@ -363,11 +355,9 @@ func revokeCredentials() action.Pair {
 			}), nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage:        "revoke " + ft.VariadicArgs("credential", true),
-				Example:      "revoke edge-hosts",
-				Requirements: adminOnly,
-			},
+			Usage:        "revoke " + ft.VariadicArgs("credential", true),
+			Example:      "revoke edge-hosts",
+			Requirements: adminOnly,
 			ValidateArgs: needArgs("credential ID or name", false),
 		})
 }
@@ -397,13 +387,11 @@ func deleteCredentials() action.Pair {
 			return items, nil
 		},
 		scaffolddelete.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Long: "Delete one or more ingester credentials, by ID or selection. " +
-					"Deleting withdraws the credential, disconnects every ingester using it and removes what ingesters " +
-					"registered under it. A credential that a runner is bound to can't be deleted: bind those " +
-					"runners to another credential, or delete them, first.",
-				Requirements: adminOnly,
-			},
+			Long: "Delete one or more ingester credentials, by ID or selection. " +
+				"Deleting withdraws the credential, disconnects every ingester using it and removes what ingesters " +
+				"registered under it. A credential that a runner is bound to can't be deleted: bind those " +
+				"runners to another credential, or delete them, first.",
+			Requirements: adminOnly,
 		})
 }
 
@@ -438,14 +426,12 @@ func showCA() action.Pair {
 			return []scaffold.Result{ok("%s\ncertificate written to %s", summary, path)}, nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage: "ca " + ft.Optional("--"+outFlag+"=file"),
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.StringP(outFlag, "o", "", "file to write the CA certificate to, as PEM. An existing file is never overwritten")
-					return fs
-				},
-				Requirements: adminOnly,
+			Usage: "ca " + ft.Optional("--"+outFlag+"=file"),
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.StringP(outFlag, "o", "", "file to write the CA certificate to, as PEM. An existing file is never overwritten")
+				return fs
 			},
+			Requirements: adminOnly,
 		})
 }

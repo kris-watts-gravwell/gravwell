@@ -193,7 +193,7 @@ func listPlugins() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions:     scaffold.CommonOptions{Requirements: adminOnly},
+			Requirements:      adminOnly,
 			DefaultColumns:    []string{"Kind", "Enabled", "Version", "Signed", "OfferedTo", "Versions"},
 			QueryOptionsFlags: limitOnly,
 			EmptyMessage:      "no plugin has been uploaded",
@@ -256,11 +256,9 @@ func getPlugins() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:          "get",
-				Example:      "get ThinkstCanary",
-				Requirements: adminOnly,
-			},
+			Use:            "get",
+			Example:        "get ThinkstCanary",
+			Requirements:   adminOnly,
 			DefaultColumns: []string{"Kind", "Version", "Enabled", "Signed", "KeyID", "Size", "UploadedAt", "Digest"},
 			Pretty: func(fs *pflag.FlagSet, _ []string, _ map[string]string, _ scaffoldlist.DataParameters) (string, error) {
 				plugins := make([]types.IngesterPlugin, fs.NArg())
@@ -396,11 +394,9 @@ func showPluginManifest() action.Pair {
 			return []scaffold.Result{ok("%s", strings.Join(cleanAll(lines), "\n"))}, nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage:        "manifest " + ft.Mandatory("kind") + " " + ft.Mandatory("version"),
-				Example:      "manifest ThinkstCanary 1.2.0",
-				Requirements: adminOnly,
-			},
+			Usage:        "manifest " + ft.Mandatory("kind") + " " + ft.Mandatory("version"),
+			Example:      "manifest ThinkstCanary 1.2.0",
+			Requirements: adminOnly,
 			ValidateArgs: twoArgs,
 		})
 }
@@ -462,11 +458,9 @@ func uploadPlugins() action.Pair {
 			}), nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage:        "upload " + ft.VariadicArgs("file", true),
-				Example:      "upload ThinkstCanary-1.2.0.gwplugin",
-				Requirements: adminOnly,
-			},
+			Usage:        "upload " + ft.VariadicArgs("file", true),
+			Example:      "upload ThinkstCanary-1.2.0.gwplugin",
+			Requirements: adminOnly,
 			ValidateArgs: needArgs("plugin archive", false),
 		})
 }
@@ -494,11 +488,9 @@ func enablePlugin() action.Pair {
 			return []scaffold.Result{ok("%s", msg)}, nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage:        "enable " + ft.Mandatory("kind") + " " + ft.Mandatory("version"),
-				Example:      "enable ThinkstCanary 1.2.0",
-				Requirements: adminOnly,
-			},
+			Usage:        "enable " + ft.Mandatory("kind") + " " + ft.Mandatory("version"),
+			Example:      "enable ThinkstCanary 1.2.0",
+			Requirements: adminOnly,
 			ValidateArgs: twoArgs,
 		})
 }
@@ -518,11 +510,9 @@ func disablePlugins() action.Pair {
 			}), nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage:        "disable " + ft.VariadicArgs("kind", true),
-				Example:      "disable ThinkstCanary",
-				Requirements: adminOnly,
-			},
+			Usage:        "disable " + ft.VariadicArgs("kind", true),
+			Example:      "disable ThinkstCanary",
+			Requirements: adminOnly,
 			ValidateArgs: needArgs("plugin kind", false),
 		})
 }
@@ -563,19 +553,17 @@ func offerPlugin() action.Pair {
 			return []scaffold.Result{ok("%s", msg)}, nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage: "offer " + ft.MutuallyExclusive("--"+flagOfferAll, "--"+flagOfferNone, "--"+flagCredential+"="+ft.Mandatory("credential,...")) +
-					" " + ft.Mandatory("kind"),
-				Example: "offer --credential edge-hosts,branch ThinkstCanary",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.Bool(flagOfferAll, false, "offer the plugin to every credential, including ones created later")
-					fs.Bool(flagOfferNone, false, "offer the plugin to no credential")
-					fs.StringSlice(flagCredential, nil, "offer the plugin only to these credentials, by ID or name")
-					return fs
-				},
-				Requirements: adminOnly,
+			Usage: "offer " + ft.MutuallyExclusive("--"+flagOfferAll, "--"+flagOfferNone, "--"+flagCredential+"="+ft.Mandatory("credential,...")) +
+				" " + ft.Mandatory("kind"),
+			Example: "offer --credential edge-hosts,branch ThinkstCanary",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.Bool(flagOfferAll, false, "offer the plugin to every credential, including ones created later")
+				fs.Bool(flagOfferNone, false, "offer the plugin to no credential")
+				fs.StringSlice(flagCredential, nil, "offer the plugin only to these credentials, by ID or name")
+				return fs
 			},
+			Requirements: adminOnly,
 			ValidateArgs: func(fs *pflag.FlagSet) (string, error) {
 				if inv, err := needArgs("plugin kind", true)(fs); inv != "" || err != nil {
 					return inv, err
@@ -628,16 +616,14 @@ func deletePluginVersion() action.Pair {
 			return []scaffold.Result{ok("deleted %s %s (digest: %s)", clean(v.Kind), clean(v.Version), v.Digest)}, nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage:   "delete-version " + ft.Optional("--"+flagForce) + " " + ft.Mandatory("kind") + " " + ft.Mandatory("version"),
-				Example: "delete-version ThinkstCanary 1.1.0",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.Bool(flagForce, false, "delete the version even if an ingester is still running it")
-					return fs
-				},
-				Requirements: adminOnly,
+			Usage:   "delete-version " + ft.Optional("--"+flagForce) + " " + ft.Mandatory("kind") + " " + ft.Mandatory("version"),
+			Example: "delete-version ThinkstCanary 1.1.0",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.Bool(flagForce, false, "delete the version even if an ingester is still running it")
+				return fs
 			},
+			Requirements: adminOnly,
 			ValidateArgs: twoArgs,
 		})
 }
@@ -678,17 +664,15 @@ func deletePlugins() action.Pair {
 			return items, nil
 		},
 		scaffolddelete.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Long: "Delete one or more plugins with every stored version, by kind or selection. " +
-					"Every ingester running a deleted plugin stops its runners and deletes its copy.\n" +
-					"A plugin is not deleted while runners depend on it: runners whose credential has no ingester with the " +
-					"kind compiled in, which could never run again. --" + flagWithRunners + " deletes those runners as well.",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.Bool(flagWithRunners, false, "also delete the runners that could not run without the plugin")
-					return fs
-				},
-				Requirements: adminOnly,
+			Long: "Delete one or more plugins with every stored version, by kind or selection. " +
+				"Every ingester running a deleted plugin stops its runners and deletes its copy.\n" +
+				"A plugin is not deleted while runners depend on it: runners whose credential has no ingester with the " +
+				"kind compiled in, which could never run again. --" + flagWithRunners + " deletes those runners as well.",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.Bool(flagWithRunners, false, "also delete the runners that could not run without the plugin")
+				return fs
 			},
+			Requirements: adminOnly,
 		})
 }

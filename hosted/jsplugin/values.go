@@ -85,8 +85,7 @@ func decodeValueSet(raw json.RawMessage) (*valueSet, error) {
 			}
 		}
 		data, err := enumeratedData(typ, t[2])
-		var refused errRefused
-		if errors.As(err, &refused) {
+		if refused, ok := errors.AsType[errRefused](err); ok {
 			set.refuse(string(refused))
 			continue
 		} else if err != nil {

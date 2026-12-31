@@ -99,8 +99,10 @@ type IngesterPluginStatus struct {
 	State    string
 	// Error is why the ingester refused the plugin, in its own words.
 	Error string
-	// CompiledVersion is the version of the compiled-in plugin that supersedes this one.
-	// It is also "" if that plugin declares no version.
+	// CompiledVersion is the version of the ingester's compiled-in plugin of the same kind.
+	// For a superseded plugin it is what runs instead, and is also "" if that plugin declares
+	// no version.  For a loaded one it is what runs again if the plugin goes, and "" means
+	// the ingester has no such plugin.
 	CompiledVersion string
 	// Trusted is true if a key listed in the ingester's own configuration signed the plugin.
 	Trusted bool

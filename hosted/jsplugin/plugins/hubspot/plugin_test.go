@@ -11,6 +11,7 @@ package hubspot
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -110,9 +111,7 @@ func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.limitNext > 0 {
 		h.limitNext--
-		for k, v := range h.limitHeader {
-			w.Header()[k] = v
-		}
+		maps.Copy(w.Header(), h.limitHeader)
 		w.WriteHeader(http.StatusTooManyRequests)
 		// the body the usage guidelines show for a 429
 		json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "You have reached your " + strings.ToLower(h.limitPolicy) + " limit.",
@@ -254,9 +253,7 @@ func start(t *testing.T, h *hub, values map[string]any) *jstest.Harness {
 		h.url = srv.URL
 	}
 	vals := map[string]any{"Base-URL": h.url, "Access-Token": "tok", "Requests-Per-Minute": 6000, "Event-Delay": 0, "Lookback": 1, "Page-Size": 2}
-	for k, v := range values {
-		vals[k] = v
-	}
+	maps.Copy(vals, values)
 	return jstest.New(t, ".", vals)
 }
 

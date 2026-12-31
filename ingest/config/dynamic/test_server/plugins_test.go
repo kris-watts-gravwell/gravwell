@@ -389,7 +389,7 @@ func TestServerWithoutPluginsOffersNone(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), server.ErrNoPlugins.Error()) {
 		t.Errorf("getPlugin on a server without plugins answered %v", err)
 	}
-	claim := loadedKind(server.PluginVersion{PluginInfo: dynamic.PluginInfo{Kind: `ThinkstCanary`, ID: `x`, Digest: strings.Repeat(`a`, 64)}})
+	claim := loadedKind(server.PluginVersion{Kind: `ThinkstCanary`, ID: `x`, Digest: strings.Repeat(`a`, 64)})
 	var res struct{ Dropped []string }
 	if err = rpcCall(t, sess, dynamic.MethodRegisterKinds, dynamic.RegisterKindsRequest{Kinds: []dynamic.RunnerDefinition{claim, proto(t)}}, &res); err != nil {
 		t.Fatal(err)
@@ -605,7 +605,7 @@ func TestRemovePluginVersionInUse(t *testing.T) {
 		t.Errorf("force did not delete a running version: %v", err)
 	}
 	// and so is the last one, with a reason force has nothing to do with
-	h.enable(t, server.PluginVersion{PluginInfo: dynamic.PluginInfo{Kind: canaryKind}}, true)
+	h.enable(t, server.PluginVersion{Kind: canaryKind}, true)
 	report(stuck, st(v3, dynamic.PluginLoaded))
 	for _, force := range []bool{false, true} {
 		if err = server.RemovePluginVersion(h.store, v3.Digest, force); !errors.Is(err, server.ErrPluginInUse) || !strings.Contains(err.Error(), `only version`) {
@@ -614,5 +614,43 @@ func TestRemovePluginVersionInUse(t *testing.T) {
 	}
 	if err = server.RemovePluginVersion(h.store, v1.Digest, true); !errors.Is(err, server.ErrNotFound) {
 		t.Errorf("deleting a version that is not stored: %v, want ErrNotFound", err)
+	}
+}
+
+// TestRemovePluginCountsWhatItStandsInFor covers ingesters that run the plugin in place of
+// an older kind they have compiled in.  Their registration is the plugin's, and only their
+// report says the kind goes on without it.
+func TestRemovePluginCountsWhatItStandsInFor(t *testing.T) {
+	h := newHarness(t)
+	pluginOnly := newCred(t, h.creds, `plugin only`)
+	canary := h.upload(t, realPlugin(t, `canary`))
+	h.enable(t, canary, true)
+	for cred, compiled := range map[uuid.UUID]string{h.cred.ID: `0.5.0`, pluginOnly.ID: ``} {
+		key := server.IngesterKey{UUID: uuid.New(), Credential: cred}
+		if err := h.store.ReplaceKinds(key, `edge`, []dynamic.RunnerDefinition{loadedKind(canary)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.store.ReplacePluginReport(key, &dynamic.PluginReport{Engine: canary.Engine, Plugins: []dynamic.PluginStatus{
+			{PluginInfo: canary.PluginInfo, State: dynamic.PluginLoaded, CompiledVersion: compiled},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shadowed, stranded, unbound := uuid.New(), uuid.New(), uuid.New()
+	for id, cred := range map[uuid.UUID]uuid.UUID{shadowed: h.cred.ID, stranded: pluginOnly.ID, unbound: uuid.Nil()} {
+		if err := h.store.PutRunner(dynamic.RunnerDefinition{Kind: canary.Kind, Name: id.String(), UUID: id, CredentialID: cred}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := server.RemovePlugin(h.store, h.store, canary.Kind, true); err != nil || n != 1 {
+		t.Fatalf("deleted %d runners, %v, want the one with nowhere to run", n, err)
+	}
+	if _, err := h.store.Runner(stranded); !errors.Is(err, server.ErrNotFound) {
+		t.Errorf("the runner with nowhere to run is still there: %v", err)
+	}
+	for name, id := range map[string]uuid.UUID{`a runner the compiled-in kind takes over`: shadowed, `a runner bound to no credential`: unbound} {
+		if _, err := h.store.Runner(id); err != nil {
+			t.Errorf("%s was deleted with the plugin: %v", name, err)
+		}
 	}
 }

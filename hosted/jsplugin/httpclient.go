@@ -447,8 +447,7 @@ func (hc *httpClient) do(ctx context.Context, req httpRequest, budget *atomic.In
 // classify turns a failure from net/http into what the plugin is told.  The error text of
 // a url.Error holds the whole URL, query string included, so only the cause is passed on.
 func (hc *httpClient) classify(ctx context.Context, err error) *opError {
-	var pe *policyError
-	if errors.As(err, &pe) {
+	if pe, ok := errors.AsType[*policyError](err); ok {
 		return opErr(`EPOLICY`, "%s", pe.msg)
 	}
 	switch {
@@ -457,8 +456,7 @@ func (hc *httpClient) classify(ctx context.Context, err error) *opError {
 	case errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled):
 		return opErr(`ECANCELED`, "request was cancelled")
 	}
-	var ue *url.Error
-	if errors.As(err, &ue) {
+	if ue, ok := errors.AsType[*url.Error](err); ok {
 		err = ue.Err
 	}
 	var ne net.Error

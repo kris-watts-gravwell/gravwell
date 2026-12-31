@@ -11,6 +11,7 @@ package jsplugin_test
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -183,9 +184,7 @@ func TestConfigValidation(t *testing.T) {
 	good := map[string]any{"Must": "x", "User": "u"}
 	with := func(kv ...any) map[string]any {
 		out := map[string]any{}
-		for k, v := range good {
-			out[k] = v
-		}
+		maps.Copy(out, good)
 		for i := 0; i < len(kv); i += 2 {
 			if kv[i+1] == nil {
 				delete(out, kv[i].(string))
@@ -438,5 +437,62 @@ func TestRegistersAsDynamicKind(t *testing.T) {
 	}
 	if _, err = jsplugin.ConfigFromStruct(m, struct{ X int }{}); err == nil {
 		t.Fatal("a foreign struct was accepted as the plugin's config")
+	}
+}
+
+// TestZeroIsNotUnset covers a configuration file that sets a variable to 0 or false where
+// the manifest's default is something else.  What was written is what is used, and only a
+// variable the file leaves out takes its default.
+func TestZeroIsNotUnset(t *testing.T) {
+	p := inlinePlugin(t, `gw.register({poll(){}});`, func(m map[string]any) {
+		m["http"] = map[string]any{"allowedHosts": []any{"api.example.com"}}
+		m["config"] = []any{
+			map[string]any{"name": "Count", "type": "int", "default": 24},
+			map[string]any{"name": "Limit", "type": "uint", "default": 5},
+			map[string]any{"name": "Rate", "type": "float", "default": 1.5},
+			map[string]any{"name": "Scan", "type": "bool", "default": true},
+		}
+	})
+	m := p.Manifest
+	load := func(ini string) *jsplugin.Config {
+		t.Helper()
+		holder := reflect.New(reflect.StructOf([]reflect.StructField{{
+			Name: m.Kind,
+			Type: reflect.MapOf(reflect.TypeFor[string](), reflect.PointerTo(m.ConfigType())),
+		}}))
+		if err := config.LoadConfigBytes(holder.Interface(), []byte(ini)); err != nil {
+			t.Fatal(err)
+		}
+		c, err := jsplugin.ConfigFromStruct(m, holder.Elem().Field(0).MapIndex(reflect.ValueOf("prod")).Interface())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	want := func(values map[string]any) *jsplugin.Config {
+		t.Helper()
+		c, err := jsplugin.NewConfig(m, values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	rd := dynamic.RunnerDefinition{Kind: m.Kind, Name: "prod", Variables: []dynamic.Variable{
+		{Name: "Count", Type: "int", Value: float64(0)},
+		{Name: "Limit", Type: "uint", Value: float64(0)},
+		{Name: "Rate", Type: "float", Value: float64(0)},
+		{Name: "Scan", Type: "bool", Value: false},
+	}}
+	ini, err := rd.INI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := map[string]any{"Count": 0, "Limit": 0, "Rate": 0.0, "Scan": false}
+	defaults := map[string]any{"Count": 24, "Limit": 5, "Rate": 1.5, "Scan": true}
+	if got := load(ini); !got.Equal(want(zero)) {
+		t.Errorf("zeros in the file were loaded as %#v", got.SanitizedConfig())
+	}
+	if got := load("[" + m.Kind + " \"prod\"]\n"); !got.Equal(want(defaults)) || got.Equal(want(zero)) {
+		t.Errorf("an empty section was loaded as %#v", got.SanitizedConfig())
 	}
 }

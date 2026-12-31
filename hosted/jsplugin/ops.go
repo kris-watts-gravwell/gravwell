@@ -218,9 +218,7 @@ func (ex *executor) runDeferred(ctx context.Context, ops []guestOp, payloads []q
 		if op.Payload >= 0 && op.Payload < len(payloads) {
 			payload = &payloads[op.Payload]
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if op.Name == `sleep` {
 				ex.sleep(ctx, op) // a sleep holds no slot, it is not doing anything
 				return
@@ -233,7 +231,7 @@ func (ex *executor) runDeferred(ctx context.Context, ops []guestOp, payloads []q
 				return
 			}
 			ex.http(ctx, op, payload, &budget)
-		}()
+		})
 	}
 	wg.Wait()
 	// the poll's own context ending is not something to hand back to the plugin as an

@@ -720,7 +720,7 @@ func privateKeys(data []byte) (keys [][]byte) {
 func keyMarks(t *testing.T, der []byte) (marks []string) {
 	t.Helper()
 	body := pem.EncodeToMemory(&pem.Block{Type: `PRIVATE KEY`, Bytes: der})
-	for _, line := range strings.Split(string(body), "\n") {
+	for line := range strings.SplitSeq(string(body), "\n") {
 		if len(line) == 64 && !strings.HasPrefix(line, `-----`) {
 			marks = append(marks, line)
 		}

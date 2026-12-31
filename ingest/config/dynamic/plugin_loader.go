@@ -49,6 +49,14 @@ type PluginKind struct {
 	// in Prototype.  It stands where a compiled-in config's Verify method stands: a
 	// struct made at runtime has no methods to carry one.
 	Verify func(cfg any) error
+
+	// Try is what only running the plugin can say about a configuration Verify passed: it
+	// loads the plugin with it.  It may be nil.  It runs plugin code and can take as long
+	// as that code is allowed to, so it is asked where a definition arrives from a
+	// webserver, on the goroutine that talks to one and with no lock held, and never by
+	// Load, which an ingester calls from its main loop.  When ctx ends before there is an
+	// answer the answer is nil.
+	Try func(ctx context.Context, name string, cfg any) error
 }
 
 // PluginLoader is whatever runs delivered plugins for an ingester.  A manager given one
@@ -134,8 +142,40 @@ func (dcm *DynamicConfigManager) SetPluginLoader(l PluginLoader) error {
 	dcm.mtx.Unlock()
 
 	kinds, statuses := l.Cached()
+	dcm.mtx.Lock()
+	compiled := dcm.compiledVersionsLocked()
+	dcm.mtx.Unlock()
+	kinds = supersedeCached(kinds, statuses, compiled)
 	dcm.applyPlugins(kinds, statuses)
 	return nil
+}
+
+// supersedeCached holds plugins that were kept from an earlier run to the rule offered
+// ones are held to, see supersede.  The ingester may have been upgraded since and now have
+// the kind compiled in at a version that is equal or higher.  The kinds that lose are left
+// out of what is returned, and their entries in statuses say so.
+func supersedeCached(kinds []PluginKind, statuses []PluginStatus, compiled map[string]types.CanonicalVersion) (keep []PluginKind) {
+	for _, pk := range kinds {
+		var v types.CanonicalVersion
+		if pk.Definition.Metadata != nil {
+			v = pk.Definition.Metadata.Version
+		}
+		cv, ok := compiled[pk.Definition.Kind]
+		if !ok || PluginBeatsCompiled(v, cv) {
+			keep = append(keep, pk)
+			continue
+		}
+		digest := pluginDigest(pk.Definition)
+		for i := range statuses {
+			if statuses[i].Kind == pk.Definition.Kind && statuses[i].Digest == digest {
+				_, lost := supersede([]PluginInfo{statuses[i].PluginInfo}, compiled)
+				if len(lost) == 1 {
+					statuses[i] = lost[0]
+				}
+			}
+		}
+	}
+	return
 }
 
 // SetPluginLoader on a manager that talks to no webserver is refused: there is nobody to
@@ -273,9 +313,20 @@ func (dcm *DynamicConfigManager) applyPlugins(kinds []PluginKind, statuses []Plu
 		}
 		if i := slices.IndexFunc(dcm.Available, func(rk registeredKind) bool { return rk.Kind == rd.Kind }); i >= 0 {
 			dcm.plug.shadowed[rd.Kind] = dcm.Available[i]
+			// a webserver sees only the plugin's registration of the kind, so it is told
+			// here that the kind has somewhere to run without the plugin
+			var cv types.CanonicalVersion
+			if md := dcm.Available[i].Metadata; md != nil {
+				cv = md.Version
+			}
+			for j := range statuses {
+				if statuses[j].Kind == rd.Kind && statuses[j].State == PluginLoaded {
+					statuses[j].CompiledVersion = cv.String()
+				}
+			}
 			dcm.Available = slices.Delete(dcm.Available, i, i+1)
 		}
-		dcm.Available = append(dcm.Available, registeredKind{RunnerDefinition: rd, typ: typ, verify: pk.Verify})
+		dcm.Available = append(dcm.Available, registeredKind{RunnerDefinition: rd, typ: typ, verify: pk.Verify, try: pk.Try})
 		dcm.plug.kinds[rd.Kind] = pk
 		after[rd.Kind] = pluginDigest(rd)
 	}
@@ -435,4 +486,55 @@ func safeVerify(verify func(any) error, cfg any) (err error) {
 		}
 	}()
 	return verify(cfg)
+}
+
+// triedConfig is what a plugin's own code said about one definition, and which version of
+// the plugin said it.
+type triedConfig struct {
+	digest string
+	err    error
+}
+
+// tryRunners asks the plugins about the definitions of their kinds, see PluginKind.Try.
+// The caller must not hold the lock.  A definition with no entry in the answer is one no
+// plugin was asked about, because its kind has no such check or because it is already
+// refused by a check that needs no code to be run.
+func (dcm *DynamicConfigManager) tryRunners(remote []RunnerDefinition) map[uuid.UUID]triedConfig {
+	kinds := map[string]registeredKind{}
+	dcm.mtx.Lock()
+	for _, rk := range dcm.Available {
+		if rk.try != nil {
+			kinds[rk.Kind] = rk
+		}
+	}
+	dcm.mtx.Unlock()
+	tried := map[uuid.UUID]triedConfig{}
+	for _, rd := range remote {
+		rk, ok := kinds[rd.Kind]
+		if !ok || rd.UUID == uuid.Nil() || dcm.ctx.Err() != nil {
+			continue
+		}
+		if err := safeTry(dcm.ctx, rk, rd); err != nil {
+			tried[rd.UUID] = triedConfig{digest: pluginDigest(rk.RunnerDefinition), err: err}
+		}
+	}
+	return tried
+}
+
+// safeTry loads one definition the way validateLocked does and asks the plugin about it.
+// A definition that does not get that far is left for validateLocked to refuse.
+func safeTry(ctx context.Context, rk registeredKind, rd RunnerDefinition) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%w: loading the plugin with it panicked: %v", ErrInvalidRunner, r)
+		}
+	}()
+	cfg, err := probeConfig(rk, rd)
+	if err != nil || (rk.verify != nil && rk.verify(cfg) != nil) {
+		return nil
+	}
+	if err = rk.try(ctx, rd.Name, cfg); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidRunner, err)
+	}
+	return nil
 }

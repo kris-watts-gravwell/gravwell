@@ -326,6 +326,54 @@ func TestLoadFailures(t *testing.T) {
 	}
 }
 
+// TestBuildDoesNotRunTheScript covers a script that never finishes loading.  A runner builds
+// its ingesters from its main loop, so building one must not wait for the script, and
+// stopping the ingester must interrupt it.
+func TestBuildDoesNotRunTheScript(t *testing.T) {
+	p := inlinePlugin(t, `for (;;) {}`, nil)
+	cfg, err := jsplugin.NewConfig(p.Manifest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the shared host lets a script load for 30s
+	b := jstest.SharedHost(t).NewBuilder(p, cfg, "slow", jsplugin.InstanceOptions{})
+	start := time.Now()
+	ig, err := b.Build(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("building it took %v", took)
+	}
+	runner, err := hosted.NewNativeRunner(b.ID(), "slow", b.Version(), b.UUID(), b.Config(), ig, jstest.NewRuntime(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = runner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // let it get into the loop
+	start = time.Now()
+	if err = runner.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("stopping it while it loaded took %v", took)
+	}
+}
+
+// TestCheckSource covers the check made on a script before a plugin is accepted.
+func TestCheckSource(t *testing.T) {
+	h, ctx := jstest.SharedHost(t), context.Background()
+	// a script that only works with some configurations is for the configuration's check
+	if err := h.CheckSource(ctx, inlinePlugin(t, `throw new Error("needs a setting")`, nil)); err != nil {
+		t.Errorf("a script that parses was refused: %v", err)
+	}
+	if err := h.CheckSource(ctx, inlinePlugin(t, `this is not javascript (`, nil)); err == nil || !strings.Contains(err.Error(), "SyntaxError") {
+		t.Errorf("a script that does not parse: %v", err)
+	}
+}
+
 // TestShutdownStopsASpinningPlugin is clean shutdown in the worst case: the runner is
 // asked to stop while a plugin is in a loop that would otherwise run for its whole slice.
 func TestShutdownStopsASpinningPlugin(t *testing.T) {
@@ -391,16 +439,14 @@ func TestPluginsDoNotShare(t *testing.T) {
 	}
 	errs := make(chan error, instances)
 	for _, h := range hs {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range polls {
 				if _, err := h.Poll(); err != nil {
 					errs <- err
 					return
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)

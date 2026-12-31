@@ -55,13 +55,13 @@ func TestRestLogHoldsNoSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tf, err := connection.Client.CreateToken(types.Token{CommonFields: types.CommonFields{Name: "ci-token"}})
+	tf, err := connection.Client.CreateToken(types.Token{Name: "ci-token"})
 	if err != nil {
 		t.Fatal(err)
 	} else if tf.Value != tokenValue {
 		t.Fatalf("the token's value did not reach the caller: %+v", tf)
 	}
-	sc := types.SecretCreate{CommonFields: types.CommonFields{Name: "db-password"}, Value: secretValue}
+	sc := types.SecretCreate{Name: "db-password", Value: secretValue}
 	if _, err := connection.Client.CreateSecret(sc); err != nil {
 		t.Fatal(err)
 	} else if !strings.Contains(gotSecret, secretValue) {

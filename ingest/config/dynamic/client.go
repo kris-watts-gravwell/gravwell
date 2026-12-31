@@ -367,13 +367,15 @@ func (dcm *DynamicConfigManager) Sync(remote []RunnerDefinition) error {
 // that would delete every other configuration on disk and stop the runners behind them,
 // only for the next poll to put them straight back.  The push leaves the sweep to the poll.
 func (dcm *DynamicConfigManager) sync(remote []RunnerDefinition, sweep bool) error {
+	tried := dcm.tryRunners(remote)
 	dcm.mtx.Lock()
 	defer dcm.mtx.Unlock()
-	return dcm.syncLocked(remote, sweep)
+	return dcm.syncLocked(remote, tried, sweep)
 }
 
-// syncLocked is sync with the lock already held.
-func (dcm *DynamicConfigManager) syncLocked(remote []RunnerDefinition, sweep bool) error {
+// syncLocked is sync with the lock already held.  tried is what tryRunners said of the
+// definitions, which has to be asked before the lock is taken.
+func (dcm *DynamicConfigManager) syncLocked(remote []RunnerDefinition, tried map[uuid.UUID]triedConfig, sweep bool) error {
 	// render and check everything the server sent before touching the directory
 	type incoming struct {
 		rd  RunnerDefinition
@@ -398,6 +400,13 @@ func (dcm *DynamicConfigManager) syncLocked(remote []RunnerDefinition, sweep boo
 		if rerr == nil {
 			// the definition renders, now find out whether the plugin will have it
 			rerr = dcm.validateLocked(rd)
+		}
+		if tr, ok := tried[rd.UUID]; rerr == nil && ok {
+			// and whether its code will.  An answer from a version of the plugin that has
+			// been replaced since it was asked says nothing about the one that is here now.
+			if rk, ok := dcm.lookupKindLocked(rd.Kind); ok && pluginDigest(rk.RunnerDefinition) == tr.digest {
+				rerr = tr.err
+			}
 		}
 		if rerr == nil {
 			rerr = dcm.pinnedHereLocked(rd)
@@ -773,7 +782,9 @@ func (dcm *DynamicConfigManager) applyConfig(ctx context.Context, params json.Ra
 	// fold it into the set we already hold so that a push cannot delete anything, only
 	// add or change.  The set is read and the sync run under one hold of the lock: with
 	// the lock dropped in between, a poll that removed a configuration in the gap would
-	// have it put straight back from the stale copy.
+	// have it put straight back from the stale copy.  Only the one that was pushed is put
+	// to its plugin's code, and before the lock is taken: the rest have been already.
+	tried := dcm.tryRunners([]RunnerDefinition{rd})
 	dcm.mtx.Lock()
 	current := dcm.remoteRunnersLocked()
 	replaced := false
@@ -789,7 +800,7 @@ func (dcm *DynamicConfigManager) applyConfig(ctx context.Context, params json.Ra
 	}
 	// no orphan sweep here, see sync: this set is only what we have seen so far, not
 	// the server's complete set
-	err := dcm.syncLocked(current, false)
+	err := dcm.syncLocked(current, tried, false)
 	dcm.mtx.Unlock()
 	if err != nil {
 		return nil, err

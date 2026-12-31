@@ -110,10 +110,7 @@ func NewHost(ctx context.Context, opts HostOptions) (*Host, error) {
 	// the hard ceiling sits above the largest heap a plugin may be given: the engine's
 	// own code and stack, and the copies made while a value crosses the boundary, live
 	// in the same linear memory as the heap but are not counted against it
-	pages := uint64(opts.MaxMemoryMB) * 16 * 3 / 2
-	if pages > 65536 {
-		pages = 65536
-	}
+	pages := min(uint64(opts.MaxMemoryMB)*16*3/2, 65536)
 	eng, err := quickjs.NewEngine(ctx, quickjs.EngineConfig{
 		CacheDir:         opts.CacheDir,
 		MaxMemoryPages:   uint32(pages),
@@ -169,6 +166,46 @@ func (h *Host) limitsFor(m *Manifest) (l limits) {
 // so a script that does not parse, throws while loading or never registers is refused
 // now instead of at the first poll.
 func (h *Host) NewJob(ctx context.Context, p *Plugin, cfg *Config, name string, opts InstanceOptions) (*Job, error) {
+	j, err := h.newJob(p, cfg, name, opts)
+	if err != nil {
+		return nil, err
+	}
+	// The plugin is loaded once here to find out whether it loads, and the instance is
+	// given straight back.  A job may be built and never run, and nothing would ever
+	// release an instance it was still holding; the first poll loads the plugin again.
+	g, err := j.load(ctx)
+	if err != nil {
+		j.http.close()
+		return nil, fmt.Errorf("%s plugin %s failed to load: %w", p.Manifest.Kind, name, err)
+	}
+	g.inst.Close(ctx)
+	return j, nil
+}
+
+// CheckSource finds out whether a plugin's script parses, without running any of it.
+// Whether it also loads depends on the configuration it is given, see NewJob.
+func (h *Host) CheckSource(ctx context.Context, p *Plugin) error {
+	if h == nil || h.engine == nil {
+		return errors.New("host is not ready")
+	} else if p == nil || p.Manifest == nil {
+		return errors.New("nil plugin")
+	}
+	l := h.limitsFor(p.Manifest)
+	inst, err := h.engine.NewInstance(ctx, quickjs.InstanceConfig{MemoryLimit: l.memory})
+	if err != nil {
+		return err
+	}
+	defer inst.Close(context.Background())
+	ctx, cancel := context.WithTimeout(ctx, l.slice)
+	defer cancel()
+	if err = inst.Compile(ctx, p.Manifest.Kind+`.js`, p.Source); err != nil {
+		return fmt.Errorf("the script does not compile: %w", describeScriptError(err))
+	}
+	return nil
+}
+
+// newJob is NewJob without loading the plugin to see whether it loads.
+func (h *Host) newJob(p *Plugin, cfg *Config, name string, opts InstanceOptions) (*Job, error) {
 	if h == nil || h.engine == nil {
 		return nil, errors.New("host is not ready")
 	} else if p == nil || p.Manifest == nil {
@@ -184,24 +221,14 @@ func (h *Host) NewJob(ctx context.Context, p *Plugin, cfg *Config, name string, 
 	if err != nil {
 		return nil, fmt.Errorf("%s plugin %s: %w", p.Manifest.Kind, name, err)
 	}
-	j := &Job{
+	return &Job{
 		host:   h,
 		plugin: p,
 		cfg:    cfg,
 		name:   name,
 		http:   hc,
 		limits: h.limitsFor(p.Manifest),
-	}
-	// The plugin is loaded once here to find out whether it loads, and the instance is
-	// given straight back.  A job may be built and never run, and nothing would ever
-	// release an instance it was still holding; the first poll loads the plugin again.
-	g, err := j.load(ctx)
-	if err != nil {
-		hc.close()
-		return nil, fmt.Errorf("%s plugin %s failed to load: %w", p.Manifest.Kind, name, err)
-	}
-	g.inst.Close(ctx)
-	return j, nil
+	}, nil
 }
 
 // Builder adapts a plugin instance to the shape the hosted runner builds ingesters from,
@@ -226,10 +253,16 @@ func (b *Builder) ID() string      { return b.plugin.Manifest.ID }
 func (b *Builder) Version() string { return b.plugin.Manifest.Version }
 func (b *Builder) Config() any     { return b.cfg }
 
-// Build loads the plugin and returns it as an ingester.  syncFn is called after every
-// clean poll to flush state to disk.
+// Build returns the plugin as an ingester.  syncFn is called after every clean poll to
+// flush state to disk.
+//
+// The script is not evaluated here.  A runner builds every ingester it has from the one
+// goroutine that also starts, reloads and stops them, and a script may take as long to
+// load as its time limit lets it.  It is loaded by the first poll, in the ingester's own
+// goroutine and under the ingester's own context, where a failure is that ingester's
+// alone and is tried again.  NewJob is the way to find out beforehand.
 func (b *Builder) Build(_ hosted.TagNegotiator, syncFn func() error) (hosted.Ingester, error) {
-	j, err := b.host.NewJob(context.Background(), b.plugin, b.cfg, b.name, b.opts)
+	j, err := b.host.newJob(b.plugin, b.cfg, b.name, b.opts)
 	if err != nil {
 		return nil, err
 	}

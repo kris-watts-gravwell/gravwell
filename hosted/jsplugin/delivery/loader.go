@@ -20,11 +20,15 @@
 //  4. its manifest is valid, is for the kind and API it was offered as, and can be a
 //     config section.
 //
-// A Loader holds no engine.  Checking a plugin and describing its configuration need
-// none, which is what lets the checks be tested, and a refusal be reported, without one.
+// Last, where whoever made the Loader gave it an engine to ask, its source has to parse.
+//
+// A Loader holds no engine of its own, see Options.CheckSource and Options.CheckConfig.
+// The checks above and describing a configuration need none, which is what lets them be
+// tested, and a refusal be reported, without one.
 package delivery
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -34,6 +38,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
+	"uuid"
 
 	"github.com/gravwell/gravwell/v4/hosted/jsplugin"
 	"github.com/gravwell/gravwell/v4/hosted/jsplugin/bundle"
@@ -48,6 +54,11 @@ const (
 	// indexName lists what the last Sync left loaded, which is what a start with no
 	// webserver loads again.
 	indexName = `current.json`
+
+	// retryRefused is how long a plugin or a configuration that was refused stays refused
+	// without being looked at again.  What decided it does not change by itself, so this
+	// only bounds how long a refusal outlives a cause that was the host's and has passed.
+	retryRefused = 15 * time.Minute
 )
 
 // ErrTag refuses a configuration that would have a delivered plugin write to a tag the
@@ -65,6 +76,16 @@ type Options struct {
 	// TagPrefixes, when any are given, are the only beginnings a tag written by a
 	// delivered plugin may have.
 	TagPrefixes []string
+
+	// CheckSource asks the engine whether a plugin's source parses.  It is asked about a
+	// plugin that was just fetched and has passed every other check, so that a version
+	// which cannot run is refused while the version before it is still there to go on with.
+	// Nil accepts a plugin without asking.
+	CheckSource func(p *jsplugin.Plugin) error
+	// CheckConfig asks the engine to load a plugin with one configuration, which is the
+	// only way to find out what the plugin's own source refuses.  name is the name it is
+	// configured under.  Nil leaves that to be found out when the configuration is run.
+	CheckConfig func(ctx context.Context, p *jsplugin.Plugin, cfg *jsplugin.Config, name string) error
 }
 
 // Loaded is a plugin that passed every check.
@@ -80,6 +101,31 @@ type Loader struct {
 
 	mtx    sync.Mutex
 	loaded map[string]Loaded // by kind
+	// refused is what was fetched and turned down, by the offer it came with.  It is not
+	// fetched again until the offer changes, as it does when a signature is added, or
+	// retryRefused has gone by.
+	refused map[dynamic.PluginInfo]refusal
+
+	// tried is what CheckConfig last said of each configuration.  It has a lock of its own,
+	// which is never held while the engine is asked: loading a plugin can take a while.
+	tryMtx sync.Mutex
+	tried  map[uuid.UUID]trial
+
+	now func() time.Time
+}
+
+// refusal is why something was turned down, and when.
+type refusal struct {
+	err error
+	at  time.Time
+}
+
+// trial is one answer from CheckConfig and everything it was asked about.
+type trial struct {
+	refusal
+	digest string
+	name   string
+	cfg    *jsplugin.Config
 }
 
 var _ dynamic.PluginLoader = (*Loader)(nil)
@@ -89,10 +135,8 @@ func NewLoader(opts Options) (*Loader, error) {
 	if opts.Dir == `` {
 		return nil, errors.New("no directory to keep plugins in")
 	}
-	for _, p := range opts.TagPrefixes {
-		if p == `` {
-			return nil, errors.New("an empty tag prefix would allow every tag")
-		}
+	if slices.Contains(opts.TagPrefixes, ``) {
+		return nil, errors.New("an empty tag prefix would allow every tag")
 	}
 	if err := os.MkdirAll(opts.Dir, dirMode); err != nil {
 		return nil, fmt.Errorf("failed to create the plugin directory %w", err)
@@ -101,7 +145,13 @@ func NewLoader(opts Options) (*Loader, error) {
 	if err := os.Chmod(opts.Dir, dirMode); err != nil {
 		return nil, fmt.Errorf("failed to restrict the plugin directory %w", err)
 	}
-	return &Loader{opts: opts, loaded: map[string]Loaded{}}, nil
+	return &Loader{
+		opts:    opts,
+		loaded:  map[string]Loaded{},
+		refused: map[dynamic.PluginInfo]refusal{},
+		tried:   map[uuid.UUID]trial{},
+		now:     time.Now,
+	}, nil
 }
 
 // Engine and APIs are what this loader's plugins are written for.
@@ -212,7 +262,55 @@ func (l *Loader) kind(ld Loaded) (pk dynamic.PluginKind, err error) {
 		_, err := l.config(m, cfg)
 		return err
 	}
+	if l.opts.CheckConfig != nil {
+		pk.Try = func(ctx context.Context, name string, cfg any) error {
+			c, err := l.config(m, cfg)
+			if err != nil {
+				return err
+			}
+			return l.try(ctx, ld, c, name)
+		}
+	}
 	return pk, nil
+}
+
+// try asks the engine about a configuration, unless it was already asked about exactly
+// this one.  A manager asks at every poll about every configuration it is sent, and
+// loading a plugin each time would cost more than running it.
+func (l *Loader) try(ctx context.Context, ld Loaded, c *jsplugin.Config, name string) error {
+	id, digest := c.UUID(), ld.Info.Digest
+	l.tryMtx.Lock()
+	last, ok := l.tried[id]
+	l.tryMtx.Unlock()
+	if ok && last.digest == digest && last.name == name && last.cfg.Equal(c) &&
+		(last.err == nil || l.now().Sub(last.at) < retryRefused) {
+		return last.err
+	}
+	err := l.opts.CheckConfig(ctx, ld.Plugin, c, name)
+	if ctx.Err() != nil {
+		return nil // stopped before there was an answer, which is no reason to refuse it
+	}
+	l.tryMtx.Lock()
+	l.tried[id] = trial{err: err, at: l.now(), digest: digest, name: name, cfg: c}
+	l.tryMtx.Unlock()
+	return err
+}
+
+// forget drops the answers about plugin versions that are no longer loaded, and refusals
+// of offers that are no longer made.  The caller holds the lock.
+func (l *Loader) forget(wanted []dynamic.PluginInfo, keep map[string]bool) {
+	for offer := range l.refused {
+		if !slices.Contains(wanted, offer) {
+			delete(l.refused, offer)
+		}
+	}
+	l.tryMtx.Lock()
+	defer l.tryMtx.Unlock()
+	for id, tr := range l.tried {
+		if !keep[tr.digest] {
+			delete(l.tried, id)
+		}
+	}
 }
 
 // status is what is reported about one plugin.
@@ -278,6 +376,7 @@ func (l *Loader) Sync(wanted []dynamic.PluginInfo, fetch func(digest string) (dy
 	}
 	l.loaded = next
 	l.prune(keep)
+	l.forget(wanted, keep)
 	l.writeIndex()
 	return
 }
@@ -301,10 +400,20 @@ func (l *Loader) obtain(want dynamic.PluginInfo, fetch func(string) (dynamic.Plu
 		}
 		return ld, err
 	}
+	if r, ok := l.refused[want]; ok && l.now().Sub(r.at) < retryRefused {
+		return ld, r.err
+	}
 	sent, ferr := fetch(want.Digest)
 	if ferr != nil {
 		return ld, fmt.Errorf("failed to fetch the plugin %w", ferr)
 	}
+	// from here on it is the plugin itself that is turned down, and fetching the same one
+	// again would end the same way
+	defer func() {
+		if err != nil {
+			l.refused[want] = refusal{err: err, at: l.now()}
+		}
+	}()
 	// bounded before anything is done with it
 	if total := len(sent.Manifest) + len(sent.Source) + len(sent.Signature); total > bundle.MaxSize {
 		return ld, fmt.Errorf("%w: what was sent is %d bytes, the limit is %d", bundle.ErrTooLarge, total, bundle.MaxSize)
@@ -313,6 +422,12 @@ func (l *Loader) obtain(want dynamic.PluginInfo, fetch func(string) (dynamic.Plu
 	if ld, err = l.accept(want, pkg); err != nil {
 		return ld, err
 	}
+	if l.opts.CheckSource != nil {
+		if err = l.opts.CheckSource(ld.Plugin); err != nil {
+			return ld, err
+		}
+	}
+	delete(l.refused, want)
 	// A plugin that cannot be kept is still good and still loaded, it just will not
 	// survive a restart without the webserver.  That is not worth refusing it over.
 	_ = l.write(want.Digest, pkg)

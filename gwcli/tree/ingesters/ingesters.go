@@ -89,7 +89,7 @@ func listIngesters() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions:     scaffold.CommonOptions{Requirements: adminOnly},
+			Requirements:      adminOnly,
 			DefaultColumns:    []string{"UUID", "Connected", "LastSeen", "Tasked", "Pools", "Classes", "Kinds"},
 			QueryOptionsFlags: limitOnly,
 			EmptyMessage:      "no ingester has connected for dynamic configuration",
@@ -156,11 +156,9 @@ func getIngesters() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:          "get",
-				Example:      "get UUID1 UUID2",
-				Requirements: adminOnly,
-			},
+			Use:          "get",
+			Example:      "get UUID1 UUID2",
+			Requirements: adminOnly,
 			Pretty: func(fs *pflag.FlagSet, _ []string, _ map[string]string, _ scaffoldlist.DataParameters) (string, error) {
 				ings, err := fetchIngesters(fs.Args())
 				if err != nil {
@@ -242,11 +240,9 @@ func forgetIngesters() action.Pair {
 			}), nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage:        "forget " + ft.VariadicArgs("UUID", true),
-				Example:      "forget 5f1d9e4c-2b1a-4c1e-9d3e-7a2b8c9d0e1f",
-				Requirements: adminOnly,
-			},
+			Usage:        "forget " + ft.VariadicArgs("UUID", true),
+			Example:      "forget 5f1d9e4c-2b1a-4c1e-9d3e-7a2b8c9d0e1f",
+			Requirements: adminOnly,
 			ValidateArgs: needArgs("ingester UUID", false),
 		})
 }
@@ -281,13 +277,11 @@ func deleteIngesters() action.Pair {
 			return items, nil
 		},
 		scaffolddelete.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Long: "Delete one or more ingesters that aren't connected, by UUID or selection. " +
-					"Deleting does what forgetting does and also removes the ingester's pools. " +
-					"It never deletes a runner, and it isn't a ban: an ingester that connects again with a valid " +
-					"credential appears again, in no pools.",
-				Requirements: adminOnly,
-			},
+			Long: "Delete one or more ingesters that aren't connected, by UUID or selection. " +
+				"Deleting does what forgetting does and also removes the ingester's pools. " +
+				"It never deletes a runner, and it isn't a ban: an ingester that connects again with a valid " +
+				"credential appears again, in no pools.",
+			Requirements: adminOnly,
 		})
 }
 
@@ -305,7 +299,7 @@ func listClasses() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions:     scaffold.CommonOptions{Use: "classes", Requirements: adminOnly},
+			Use: "classes", Requirements: adminOnly,
 			QueryOptionsFlags: limitOnly,
 			EmptyMessage:      "no ingester has declared a class",
 		})

@@ -179,9 +179,9 @@ func (in *instance) table(w http.ResponseWriter, r *http.Request, name string) {
 	}
 	var order []string
 	var branches [][]string
-	for _, b := range strings.Split(q.Get("sysparm_query"), "^NQ") {
+	for b := range strings.SplitSeq(q.Get("sysparm_query"), "^NQ") {
 		var terms []string
-		for _, t := range strings.Split(b, "^") {
+		for t := range strings.SplitSeq(b, "^") {
 			if f, ok := strings.CutPrefix(t, "ORDERBY"); ok {
 				order = append(order, f)
 			} else if t != "" {
@@ -210,7 +210,7 @@ func (in *instance) table(w http.ResponseWriter, r *http.Request, name string) {
 	if fields := q.Get("sysparm_fields"); fields != "" {
 		for i, rec := range out {
 			cut := record{}
-			for _, f := range strings.Split(fields, ",") {
+			for f := range strings.SplitSeq(fields, ",") {
 				if v, ok := rec[f]; ok {
 					cut[f] = v
 				}
@@ -293,8 +293,8 @@ func (in *instance) collection(w http.ResponseWriter, r *http.Request, col *coll
 	if col.resultPath != "" {
 		parts := strings.Split(col.resultPath, ".")
 		var v any = result
-		for i := len(parts) - 1; i >= 0; i-- {
-			v = record{parts[i]: v}
+		for _, part := range slices.Backward(parts) {
+			v = record{part: v}
 		}
 		body = v.(record)
 	}

@@ -11,14 +11,17 @@ package canary
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gravwell/gravwell/v4/hosted/jsplugin"
 	"github.com/gravwell/gravwell/v4/hosted/jsplugin/jstest"
 )
 
@@ -34,7 +37,13 @@ type console struct {
 	requests  []string // path?query of every request, token removed
 	failNext  int      // answer this many requests with a 500
 	dropNext  int      // drop the connection on this many requests
+
+	// listings is what the listing being followed was asked for, by path.  A cursor goes
+	// on with it: the size of a page is fixed by the request that began the listing.
+	listings map[string]listing
 }
+
+type listing struct{ since, limit int }
 
 func (c *console) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
@@ -61,13 +70,21 @@ func (c *console) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest) // the real console refuses the two together
 		return
 	}
+	if !q.Has("cursor") {
+		since, _ := strconv.Atoi(q.Get("incidents_since"))
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		if c.listings == nil {
+			c.listings = map[string]listing{}
+		}
+		c.listings[r.URL.Path] = listing{since: since, limit: min(limit, c.pageSize)}
+	}
+	cur := c.listings[r.URL.Path]
 	var all []map[string]any
 	key := "incidents"
 	switch r.URL.Path {
 	case "/api/v1/incidents/all":
-		since, _ := strconv.Atoi(q.Get("incidents_since"))
 		for _, inc := range c.incidents {
-			if inc["updated_id"].(int) > since || q.Has("cursor") {
+			if inc["updated_id"].(int) > cur.since {
 				all = append(all, inc)
 			}
 		}
@@ -78,7 +95,7 @@ func (c *console) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start, _ := strconv.Atoi(q.Get("cursor"))
-	end := min(start+c.pageSize, len(all))
+	end := min(start+cur.limit, len(all))
 	cursor := map[string]any{"next": nil, "next_link": nil}
 	if end < len(all) {
 		cursor["next"] = end // a number, as the console sends it
@@ -107,7 +124,7 @@ func auditRec(msg string, at time.Time) map[string]any {
 	return map[string]any{"timestamp": at.UTC().Format(canaryTime), "message": msg, "user": "admin@example.com", "action_type": "login"}
 }
 
-func start(t *testing.T, c *console, values map[string]any) (*jstest.Harness, *httptest.Server) {
+func start(t *testing.T, c *console, values map[string]any, opts ...jstest.Options) (*jstest.Harness, *httptest.Server) {
 	t.Helper()
 	c.t = t
 	if c.pageSize == 0 {
@@ -116,10 +133,8 @@ func start(t *testing.T, c *console, values map[string]any) (*jstest.Harness, *h
 	srv := httptest.NewServer(c)
 	t.Cleanup(srv.Close)
 	vals := map[string]any{"Domain": srv.URL, "Token": "tok", "Requests-Per-Minute": 6000}
-	for k, v := range values {
-		vals[k] = v
-	}
-	return jstest.New(t, ".", vals), srv
+	maps.Copy(vals, values)
+	return jstest.New(t, ".", vals, opts...), srv
 }
 
 func TestIncidentsPageAndResume(t *testing.T) {
@@ -341,5 +356,204 @@ func TestConfiguration(t *testing.T) {
 	h := jstest.NewPlugin(t, p, map[string]any{"Domain": "example.canary.tools", "Token": "t", "Api": []string{"audit"}})
 	if tags := h.Config.Tags(); len(tags) != 1 || tags[0] != "thinkst-audit" {
 		t.Fatalf("tags %v", tags)
+	}
+}
+
+// smallResponses is what a runner allows, except that a response may be 3000 bytes at most.
+var smallResponses = jstest.Options{Instance: &jsplugin.InstanceOptions{HTTP: jsplugin.HTTPOptions{
+	AllowPrivate: true, AllowInsecureHTTP: true, RatePerSecond: -1, MaxResponseBytes: 3000}}}
+
+// ids is the updated_id of every incident written, in order.
+func ids(t *testing.T, h *jstest.Harness) (out []int) {
+	t.Helper()
+	for _, e := range h.RT.EntriesFor("thinkst-incident") {
+		var rec struct {
+			ID int `json:"updated_id"`
+		}
+		if err := json.Unmarshal([]byte(e.Data), &rec); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, rec.ID)
+	}
+	return
+}
+
+// TestOversizedIncidentPages covers pages that are more than the host hands a plugin.  The
+// plugin asks for fewer records at a time, which the console only allows at the start of a
+// listing, and nothing is lost whichever way round the console lists them.
+func TestOversizedIncidentPages(t *testing.T) {
+	base := time.Date(2026, 3, 4, 5, 6, 0, 0, time.UTC)
+	sized := func(id, size int) map[string]any {
+		inc := incident(id, base.Add(time.Duration(id)*time.Second))
+		inc["events"] = strings.Repeat("x", size)
+		return inc
+	}
+	// from the first page
+	c := &console{pageSize: 4}
+	for i := 1; i <= 6; i++ {
+		c.incidents = append(c.incidents, sized(i, 800))
+	}
+	conf := map[string]any{"Api": []string{"incident"}}
+	h, _ := start(t, c, conf, smallResponses)
+	h.Drain(20)
+	if got := ids(t, h); !slices.Equal(got, []int{1, 2, 3, 4, 5, 6}) {
+		t.Errorf("wrote %v", got)
+	}
+	if st := h.RT.State(); st["incident-since-id"] != "6" || st["incident-cursor"] != "" || st["incident-run"] != "" {
+		t.Errorf("state %v", st)
+	}
+
+	// in the middle of a listing in ID order: it goes on from the last ID, nothing twice
+	c = &console{pageSize: 4}
+	for i := 1; i <= 8; i++ {
+		c.incidents = append(c.incidents, sized(i, map[bool]int{true: 10, false: 1000}[i <= 4]))
+	}
+	h, _ = start(t, c, conf, smallResponses)
+	h.Drain(20)
+	if got := ids(t, h); !slices.Equal(got, []int{1, 2, 3, 4, 5, 6, 7, 8}) {
+		t.Errorf("a listing in order wrote %v", got)
+	}
+
+	// and in one that is not: it goes back to where it began, and still loses nothing
+	c = &console{pageSize: 4}
+	for i := 8; i >= 1; i-- {
+		c.incidents = append(c.incidents, sized(i, map[bool]int{true: 10, false: 1000}[i > 4]))
+	}
+	h, _ = start(t, c, conf, smallResponses)
+	h.Drain(20)
+	got := ids(t, h)
+	slices.Sort(got)
+	if got = slices.Compact(got); !slices.Equal(got, []int{1, 2, 3, 4, 5, 6, 7, 8}) {
+		t.Errorf("a listing out of order wrote %v", got)
+	}
+
+	// one record that is too large by itself is said to be that
+	c = &console{incidents: []map[string]any{sized(1, 5000)}}
+	h, _ = start(t, c, conf, smallResponses)
+	if _, err := h.Poll(); err == nil || !strings.Contains(err.Error(), "single Canary incident record") {
+		t.Errorf("a single oversized record: %v", err)
+	}
+}
+
+// TestLargeIncidentPagesFitInMemory is the same with the limits the plugin really runs
+// with: whatever the host hands over has to fit in the memory the manifest asks for.
+func TestLargeIncidentPagesFitInMemory(t *testing.T) {
+	const body = `{"src":"10.0.0.1","n":12345,"msg":"some event text here"},`
+	for _, mb := range []int{7, 12} {
+		t.Run(fmt.Sprint(mb), func(t *testing.T) {
+			t.Parallel()
+			c := &console{}
+			events := json.RawMessage("[" + strings.TrimSuffix(strings.Repeat(body, (mb<<20)/100/len(body)), ",") + "]")
+			for i := 1; i <= 100; i++ {
+				inc := incident(i, time.Now())
+				inc["events"] = events
+				c.incidents = append(c.incidents, inc)
+			}
+			h, _ := start(t, c, map[string]any{"Api": []string{"incident"}})
+			for range 3 {
+				if _, err := h.Poll(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := ids(t, h); len(got) != 100 || h.RT.State()["incident-since-id"] != "100" {
+				t.Errorf("%d incidents were written", len(got))
+			}
+		})
+	}
+}
+
+// TestOversizedAuditPages is TestOversizedIncidentPages for the audit trail.
+func TestOversizedAuditPages(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	c := &console{pageSize: 4}
+	for i := range 8 {
+		c.audit = append(c.audit, auditRec(fmt.Sprintf("%d%s", i, strings.Repeat("x", map[bool]int{true: 10, false: 1000}[i < 4])), now.Add(-time.Duration(i)*time.Minute)))
+	}
+	h, _ := start(t, c, map[string]any{"Api": []string{"audit"}}, smallResponses)
+	h.Drain(20)
+	seen := map[string]bool{}
+	for _, e := range h.RT.EntriesFor("thinkst-audit") {
+		seen[e.Data] = true
+	}
+	if len(seen) != 8 {
+		t.Errorf("%d of 8 audit records were written", len(seen))
+	}
+	h.RT.Reset()
+	h.Drain(20)
+	if n := len(h.RT.Entries()); n != 0 {
+		t.Errorf("%d records were written again by the next run", n)
+	}
+}
+
+// TestAuditRecordsWithoutAUsableTime covers records whose time is missing, unreadable or
+// far in the future.  Each is written once, and none of them moves the point that decides
+// which other records are new.
+func TestAuditRecordsWithoutAUsableTime(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	odd := []map[string]any{
+		{"timestamp": nil, "message": "null time"},
+		{"message": "no time"},
+		{"timestamp": "yesterday", "message": "not a time"},
+		auditRec("far ahead", now.Add(72*time.Hour)),
+	}
+	c := &console{pageSize: 3, audit: append(slices.Clone(odd), auditRec("ordinary", now.Add(-time.Minute)))}
+	h, _ := start(t, c, map[string]any{"Api": []string{"audit"}})
+	h.Drain(10)
+	if n := len(h.RT.Entries()); n != 5 {
+		t.Fatalf("%d records written, want 5", n)
+	}
+	if got := h.RT.State()["audit-timestamp"]; got != now.Add(-time.Minute).Format("2006-01-02T15:04:05.000Z") {
+		t.Errorf("the watermark is %s", got)
+	}
+	h.RT.Reset()
+	for range 3 {
+		h.Drain(10)
+	}
+	if n := len(h.RT.Entries()); n != 0 {
+		t.Errorf("%d records were written again", n)
+	}
+	// a record from before the last poll that is only listed now
+	c.mu.Lock()
+	c.audit = append(slices.Clone(odd), auditRec("late", now.Add(-10*time.Second)), auditRec("ordinary", now.Add(-time.Minute)))
+	c.mu.Unlock()
+	h.Drain(10)
+	if ents := h.RT.Entries(); len(ents) != 1 || !strings.Contains(ents[0].Data, "late") {
+		t.Errorf("a record listed late: %+v", ents)
+	}
+	// they are forgotten once the console stops returning them
+	c.mu.Lock()
+	c.audit = c.audit[len(odd):]
+	c.mu.Unlock()
+	h.Drain(10)
+	if got := h.RT.State()["audit-untimed"]; got != "" {
+		t.Errorf("records that are gone are still remembered: %q", got)
+	}
+}
+
+// TestAuditClockAhead covers a console whose clock is ahead of the ingester's.  The time it
+// gave the newest record is later than now, and is where the next poll goes on from.
+func TestAuditClockAhead(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	c := &console{audit: []map[string]any{
+		auditRec("just now, by its clock", now.Add(5*time.Minute)),
+		auditRec("earlier", now.Add(-time.Hour)),
+	}}
+	h, _ := start(t, c, map[string]any{"Api": []string{"audit"}})
+	h.MustPoll()
+	if n := len(h.RT.Entries()); n != 2 {
+		t.Fatalf("%d records written", n)
+	}
+	h.RT.Reset()
+	h.MustPoll()
+	h.MustPoll()
+	if ents := h.RT.Entries(); len(ents) != 0 {
+		t.Errorf("%d records were written again", len(ents))
+	}
+	c.mu.Lock()
+	c.audit = append([]map[string]any{auditRec("next", now.Add(6*time.Minute))}, c.audit...)
+	c.mu.Unlock()
+	h.MustPoll()
+	if ents := h.RT.Entries(); len(ents) != 1 || !strings.Contains(ents[0].Data, "next") {
+		t.Errorf("the next record: %+v", ents)
 	}
 }

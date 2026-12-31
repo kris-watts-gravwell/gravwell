@@ -146,7 +146,7 @@ type Manifest struct {
 	// HTTP is what the plugin may do with the HTTP client.
 	HTTP HTTPManifest `json:"http"`
 	// Limits are the resources the plugin asks for, the host caps every one of them.
-	Limits Limits `json:"limits,omitempty"`
+	Limits Limits `json:"limits"`
 	// Docs are links to documentation, shown next to the kind.
 	Docs []dynamic.DocLink `json:"docs,omitempty"`
 	// Icon is an optional SVG icon.
@@ -661,6 +661,9 @@ func (m *Manifest) RunnerDefinition() (rd dynamic.RunnerDefinition, err error) {
 // That makes a manifest usable everywhere a native config type is.  It can be handed to
 // dynamic.Manager.RegisterKind as it stands, and a config file section can be loaded into
 // a map of pointers to it; ConfigFromStruct turns the result into a Config.
+//
+// Bools and numbers are pointers, so that 0 and false can be told from a variable nobody
+// set: a default is only applied to the second.  An empty string or list is not set.
 func (m *Manifest) ConfigPrototype() any {
 	return reflect.New(m.ConfigType()).Elem().Interface()
 }
@@ -688,7 +691,12 @@ func (m *Manifest) ConfigType() reflect.Type {
 		if rw := v.RequiredWhen; rw != nil && tagSafe(append([]string{rw.Field}, rw.Values...)...) {
 			opts = append(opts, `requiredif=`+rw.Field+`:`+strings.Join(rw.Values, `|`))
 		}
-		f := reflect.StructField{Name: v.Field(), Type: v.GoType()}
+		typ := v.GoType()
+		switch v.Type {
+		case TypeBool, TypeInt, TypeUint, TypeFloat:
+			typ = reflect.PointerTo(typ)
+		}
+		f := reflect.StructField{Name: v.Field(), Type: typ}
 		if len(opts) > 0 {
 			f.Tag = reflect.StructTag(`dynamic:"` + strings.Join(opts, `,`) + `"`)
 		}

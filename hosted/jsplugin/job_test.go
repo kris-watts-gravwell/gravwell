@@ -128,8 +128,7 @@ func TestContinuations(t *testing.T) {
 	for _, bad := range []string{`-5`, `"soon"`, `{ delayMs: -1 }`, `{ delayMs: "x" }`, `NaN`, `true`} {
 		h := run(t, `gw.register({ poll() { return `+bad+`; } });`, nil)
 		_, err := h.Poll()
-		var pe *jsplugin.PluginError
-		if !errors.As(err, &pe) {
+		if _, ok := errors.AsType[*jsplugin.PluginError](err); !ok {
 			t.Errorf("returning %s was accepted: %v", bad, err)
 		}
 	}

@@ -277,9 +277,7 @@ func pump(victim, up *websocket.Conn, see func(fromClient bool, frame []byte)) {
 		from, to   *websocket.Conn
 		fromClient bool
 	}{{victim, up, true}, {up, victim, false}} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			// either side going away ends both directions
 			defer hop.from.Close()
 			defer hop.to.Close()
@@ -295,7 +293,7 @@ func pump(victim, up *websocket.Conn, see func(fromClient bool, frame []byte)) {
 					return
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

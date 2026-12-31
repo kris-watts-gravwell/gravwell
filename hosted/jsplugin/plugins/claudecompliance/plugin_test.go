@@ -9,6 +9,7 @@
 package claudecompliance
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -1405,6 +1406,49 @@ func TestOversizedResponseLowersPageSize(t *testing.T) {
 		t.Fatalf("page sizes asked for: %v", limits)
 	}
 	wantIDs(t, h, "groups", "id", "group_1", "group_2", "group_3", "group_4")
+}
+
+// TestLargeRecords covers records that are megabytes long.  Telling whether one has changed
+// takes longer than plugin code may run in one go, and one over what an entry can hold is
+// replaced by a marker.  Neither may hold back the records beside it.
+func TestLargeRecords(t *testing.T) {
+	now := time.Now().UTC()
+	t.Run("hashed in slices", func(t *testing.T) {
+		t.Parallel()
+		// a slice of one second instead of thirty, and a record that takes several
+		host, err := jsplugin.NewHost(context.Background(), jsplugin.HostOptions{DefaultSlice: time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer host.Close()
+		a := newAPI(t)
+		a.lists["/groups"] = &list{key: "data", cursor: "page", rows: []row{
+			{"id": "group_big", "description": strings.Repeat("x", 1<<19)}, {"id": "group_small"}}}
+		h := start(t, a, map[string]any{"Dataset": []string{"groups"}}, jstest.Options{Host: host})
+		cycle(t, h)
+		wantIDs(t, h, "groups", "id", "group_big", "group_small")
+		h.RT.Reset()
+		h = restart(t, a, h, map[string]any{"Dataset": []string{"groups"}})
+		cycle(t, h)
+		if n := len(h.RT.Entries()); n != 0 {
+			t.Errorf("%d unchanged records were written again", n)
+		}
+	})
+	t.Run("larger than an entry", func(t *testing.T) {
+		t.Parallel()
+		a := newAPI(t)
+		big := activity("activity_big", now.Add(-time.Hour))
+		big["detail"] = strings.Repeat("x", 9<<20)
+		a.lists["/activities"] = &list{key: "data", cursor: "after_id", window: "created_at", rows: []row{big, activity("activity_1", now.Add(-time.Hour))}}
+		h := start(t, a, map[string]any{"Dataset": []string{"activities"}})
+		cycle(t, h)
+		wantIDs(t, h, "activities", "id", "activity_big", "activity_1")
+		for _, e := range h.RT.Entries() {
+			if marked := strings.Contains(e.Data, `"_gravwell"`); marked != strings.Contains(e.Data, "activity_big") || len(e.Data) > 1000 {
+				t.Errorf("%d bytes were written: %.200s", len(e.Data), e.Data)
+			}
+		}
+	})
 }
 
 func TestOneFailingDatasetDoesNotStopItsSiblings(t *testing.T) {

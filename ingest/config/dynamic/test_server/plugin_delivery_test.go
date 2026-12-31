@@ -321,7 +321,7 @@ func TestVersionDecidesBetweenCompiledAndDelivered(t *testing.T) {
 
 	// compiled in at 0.5.0, offered 1.0.0: the plugin
 	waitFor(t, `the older build to take the plugin`, func() bool { return older.registered(t, h)[canaryKind] == pv.Digest })
-	if st, _ := older.report(t, h); len(st) != 1 || st[0].State != dynamic.PluginLoaded {
+	if st, _ := older.report(t, h); len(st) != 1 || st[0].State != dynamic.PluginLoaded || st[0].CompiledVersion != `0.5.0` {
 		t.Errorf("the older build reports %+v", st)
 	}
 	// compiled in at 1.0.0, offered 1.0.0: what it was built with

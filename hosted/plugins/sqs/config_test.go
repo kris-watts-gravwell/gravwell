@@ -220,8 +220,8 @@ func TestCredentialsTypeIsLocalOnly(t *testing.T) {
 
 	// a config file on the host still picks whichever it likes
 	for _, ct := range []string{`ec2role`, `environment`} {
-		c := Config{Queue_URL: `https://sqs.us-east-1.amazonaws.com/111122223333/q`, Region: `us-east-1`, Credentials_Type: ct}
-		c.Tag_Name = `sqs`
+		c := Config{Queue_URL: `https://sqs.us-east-1.amazonaws.com/111122223333/q`, Region: `us-east-1`, Credentials_Type: ct,
+			Tag_Name: `sqs`}
 		if err := c.Verify(); err != nil {
 			t.Errorf("a local config with Credentials-Type=%s was refused: %v", ct, err)
 		}

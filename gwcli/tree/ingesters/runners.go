@@ -136,7 +136,7 @@ func listRunners() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions:     scaffold.CommonOptions{Requirements: adminOnly},
+			Requirements:      adminOnly,
 			DefaultColumns:    []string{"ID", "Name", "Kind", "Running", "Tasked", "Failing", "Fault"},
 			QueryOptionsFlags: limitOnly,
 			EmptyMessage:      "no runners exist; create one with `ingesters runners create`",
@@ -216,11 +216,9 @@ func getRunners() action.Pair {
 		},
 		nil,
 		scaffoldlist.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Use:          "get",
-				Example:      "get okta-production",
-				Requirements: adminOnly,
-			},
+			Use:            "get",
+			Example:        "get okta-production",
+			Requirements:   adminOnly,
 			DefaultColumns: []string{"Kind", "Name", "Type", "RequiredNow", "Value"},
 			Pretty: func(fs *pflag.FlagSet, _ []string, _ map[string]string, _ scaffoldlist.DataParameters) (string, error) {
 				runners, err := fetchRunners(fs.Args())
@@ -469,23 +467,21 @@ func createRunner() action.Pair {
 			return results, nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage: "create --" + ft.Name.Name() + "=" + ft.Mandatory("name") + " --" + flagKind + "=" + ft.Mandatory("kind") +
-					" --" + flagCredential + "=" + ft.Mandatory("credential") + " " + ft.Optional("--"+flagSet+" NAME=VALUE ...") + " " + ft.Optional("FLAGS"),
-				Example: "create --name okta-production --kind Okta --credential edge-hosts --set Domain=example.okta.com --set-file Token=./okta.token",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.StringP(ft.Name.Name(), ft.Name.Shorthand(), "", "the runner's name, unique among runners of its kind")
-					fs.String(flagKind, "", "the kind to configure. It can't be changed later")
-					fs.String(flagCredential, "", "the credential to bind the runner to, by ID or name")
-					variableFlags(fs, false)
-					fs.StringSlice(flagClass, nil, "limit the runner to ingesters of these classes")
-					fs.String(flagPool, "", "limit the runner to the ingesters in this pool")
-					fs.StringSlice(flagIngester, nil, "limit the runner to these ingesters, by UUID. For a singleton, the one ingester to run it")
-					return fs
-				},
-				Requirements: adminOnly,
+			Usage: "create --" + ft.Name.Name() + "=" + ft.Mandatory("name") + " --" + flagKind + "=" + ft.Mandatory("kind") +
+				" --" + flagCredential + "=" + ft.Mandatory("credential") + " " + ft.Optional("--"+flagSet+" NAME=VALUE ...") + " " + ft.Optional("FLAGS"),
+			Example: "create --name okta-production --kind Okta --credential edge-hosts --set Domain=example.okta.com --set-file Token=./okta.token",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.StringP(ft.Name.Name(), ft.Name.Shorthand(), "", "the runner's name, unique among runners of its kind")
+				fs.String(flagKind, "", "the kind to configure. It can't be changed later")
+				fs.String(flagCredential, "", "the credential to bind the runner to, by ID or name")
+				variableFlags(fs, false)
+				fs.StringSlice(flagClass, nil, "limit the runner to ingesters of these classes")
+				fs.String(flagPool, "", "limit the runner to the ingesters in this pool")
+				fs.StringSlice(flagIngester, nil, "limit the runner to these ingesters, by UUID. For a singleton, the one ingester to run it")
+				return fs
 			},
+			Requirements: adminOnly,
 			ValidateArgs: func(fs *pflag.FlagSet) (string, error) {
 				if fs.NArg() > 0 {
 					return "create takes flags only; unexpected argument " + fs.Arg(0), nil
@@ -630,25 +626,23 @@ func updateRunner() action.Pair {
 			return []scaffold.Result{describeRunner("updated", updated)}, nil
 		},
 		scaffold.BasicOptions{
-			CommonOptions: scaffold.CommonOptions{
-				Usage:   "update " + ft.Optional("FLAGS") + " " + ft.Mandatory("runner"),
-				Example: "update --set Batch-Size=500 --unset Proxy okta-production",
-				AddtlFlags: func() *pflag.FlagSet {
-					fs := &pflag.FlagSet{}
-					fs.StringP(ft.Name.Name(), ft.Name.Shorthand(), "", "the runner's new name")
-					fs.String(flagCredential, "", "bind the runner to this credential instead, by ID or name")
-					fs.Bool(flagUnbind, false, "unbind the runner from its credential. It is kept, and reaches no ingester until it is bound again")
-					variableFlags(fs, true)
-					fs.StringSlice(flagClass, nil, "limit the runner to ingesters of these classes, replacing the classes it had")
-					fs.Bool(flagAnyClass, false, "stop limiting the runner by class")
-					fs.String(flagPool, "", "limit the runner to the ingesters in this pool")
-					fs.Bool(flagAnyPool, false, "stop limiting the runner by pool")
-					fs.StringSlice(flagIngester, nil, "limit the runner to these ingesters, by UUID. For a singleton, the one ingester to move it to")
-					fs.Bool(flagAnyIngest, false, "stop limiting the runner to particular ingesters")
-					return fs
-				},
-				Requirements: adminOnly,
+			Usage:   "update " + ft.Optional("FLAGS") + " " + ft.Mandatory("runner"),
+			Example: "update --set Batch-Size=500 --unset Proxy okta-production",
+			AddtlFlags: func() *pflag.FlagSet {
+				fs := &pflag.FlagSet{}
+				fs.StringP(ft.Name.Name(), ft.Name.Shorthand(), "", "the runner's new name")
+				fs.String(flagCredential, "", "bind the runner to this credential instead, by ID or name")
+				fs.Bool(flagUnbind, false, "unbind the runner from its credential. It is kept, and reaches no ingester until it is bound again")
+				variableFlags(fs, true)
+				fs.StringSlice(flagClass, nil, "limit the runner to ingesters of these classes, replacing the classes it had")
+				fs.Bool(flagAnyClass, false, "stop limiting the runner by class")
+				fs.String(flagPool, "", "limit the runner to the ingesters in this pool")
+				fs.Bool(flagAnyPool, false, "stop limiting the runner by pool")
+				fs.StringSlice(flagIngester, nil, "limit the runner to these ingesters, by UUID. For a singleton, the one ingester to move it to")
+				fs.Bool(flagAnyIngest, false, "stop limiting the runner to particular ingesters")
+				return fs
 			},
+			Requirements: adminOnly,
 			ValidateArgs: needArgs("runner ID or name", true),
 		})
 }
@@ -685,10 +679,8 @@ func deleteRunners() action.Pair {
 			return items, nil
 		},
 		scaffolddelete.Options{
-			CommonOptions: scaffold.CommonOptions{
-				Long: "Delete one or more runners, by ID or selection. Nothing is pushed: each ingester drops the runner " +
-					"the next time it polls, so it stops within one poll interval.",
-				Requirements: adminOnly,
-			},
+			Long: "Delete one or more runners, by ID or selection. Nothing is pushed: each ingester drops the runner " +
+				"the next time it polls, so it stops within one poll interval.",
+			Requirements: adminOnly,
 		})
 }

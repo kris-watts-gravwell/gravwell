@@ -151,7 +151,9 @@ for (const rec of page) gw.emit("users", rec, rec.updated_at, values);
   host). An entry that refers to a variable which is not set allows nothing and is
   dropped, so an optional override costs nothing when it is left out. Only `https` is
   allowed. Loopback and private addresses are refused unless the operator of the runner
-  allows them for the instance.
+  sets `Plugin-Allow-Private-Addresses=true` in the `[Dynamic]` section of its
+  configuration file, which a plugin that polls a self-hosted server needs. It applies to
+  every delivered plugin on that runner.
 - A manifest with a member the host does not know is refused.
 
 ## Tools
@@ -206,9 +208,11 @@ configuration the manifest should refuse.
   precision finer than a millisecond.
 - The host clears the error status after a clean poll. It never clears a warning: call
   `gw.status.clearWarn()` when the condition is over.
-- The script is evaluated when the instance is built, not at the first poll. A rule the
-  manifest cannot express ("this dataset needs that variable") can be checked at the top
-  of the script and thrown: the host then refuses the configuration with that message.
+- The script is evaluated with every new configuration before the configuration is
+  accepted, and again when the instance starts. A rule the manifest cannot express ("this
+  dataset needs that variable") can be checked at the top of the script and thrown: the
+  host then refuses the configuration with that message. Never put a secret in it, it is
+  shown to whoever manages the configuration.
 - Plugin code may run 30 seconds between host calls. A long computation can give the host
   a turn with `await gw.sleep(0)`, which starts the clock again.
 - A request is not retried for you. Retry what is worth retrying, and honour

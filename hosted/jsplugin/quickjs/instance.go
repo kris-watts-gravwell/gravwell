@@ -74,6 +74,7 @@ const (
 	jsUndefined = uint64(tagUndefined) << 32
 
 	evalGlobalStrict = 1 << 3 // JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT
+	evalCompileOnly  = 1 << 5 // JS_EVAL_FLAG_COMPILE_ONLY
 
 	maxErrorText = 8 * 1024 // an exception message or stack longer than this is cut
 	scratchSize  = 256      // must hold a JSMemoryUsage, 26 int64
@@ -445,6 +446,16 @@ func clip(s string) string {
 // Eval runs source as a strict mode script in the global scope.  The name is what shows
 // up in stack traces.  A script that throws yields a *ScriptError.
 func (i *Instance) Eval(ctx context.Context, name, source string) (err error) {
+	return i.eval(ctx, name, source, evalGlobalStrict)
+}
+
+// Compile parses source the way Eval does and runs none of it.  A script that does not
+// parse yields the same *ScriptError that Eval would.
+func (i *Instance) Compile(ctx context.Context, name, source string) (err error) {
+	return i.eval(ctx, name, source, evalGlobalStrict|evalCompileOnly)
+}
+
+func (i *Instance) eval(ctx context.Context, name, source string, flags uint64) (err error) {
 	if err = i.ensureScratch(); err != nil {
 		return
 	}
@@ -458,7 +469,7 @@ func (i *Instance) Eval(ctx context.Context, name, source string) (err error) {
 		return err
 	}
 	defer i.free(nm)
-	v, err := i.raw(ctx, "JS_Eval", i.ctx, uint64(src), uint64(len(source)), uint64(nm), evalGlobalStrict)
+	v, err := i.raw(ctx, "JS_Eval", i.ctx, uint64(src), uint64(len(source)), uint64(nm), flags)
 	if err != nil {
 		return err
 	}
@@ -554,6 +565,11 @@ func (i *Instance) Call(ctx context.Context, f Func, limit int, args ...Arg) (pa
 	return i.parts(ctx, ret, limit)
 }
 
+// maxParts is the most elements a returned array may have.  Every one costs the host
+// memory that no limit on the instance counts, and a sparse array claims millions of them
+// for nothing.  It is above the most the host ever asks for, a drain of 101,000 operations.
+const maxParts = 1 << 17
+
 // parts copies a returned value out of the instance, see Call.
 func (i *Instance) parts(ctx context.Context, v uint64, limit int) (parts []Part, err error) {
 	switch t := tagOf(v); {
@@ -583,11 +599,11 @@ func (i *Instance) parts(ctx context.Context, v uint64, limit int) (parts []Part
 		return nil, i.exception(ctx)
 	}
 	n, _ := i.mem.ReadUint64Le(i.scratch)
-	if n > 1<<24 {
+	if n > maxParts {
 		return nil, fmt.Errorf("%w: array of %d elements", ErrResultTooLarge, n)
 	}
 	parts = make([]Part, 0, n)
-	for idx := uint64(0); idx < n; idx++ {
+	for idx := range n {
 		el, err := i.raw(ctx, "JS_GetPropertyUint32", i.ctx, v, idx)
 		if err != nil {
 			return nil, err

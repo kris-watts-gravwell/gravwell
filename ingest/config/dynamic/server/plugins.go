@@ -614,7 +614,12 @@ func RemovePluginVersion(ps PluginStore, digest string, force bool) error {
 // set, in which case those runners are deleted first.  A runner depends on the plugin
 // when it is of the plugin's kind and no ingester on its credential has the kind compiled
 // in: with the plugin gone its kind could never be delivered again.  Runners whose kind
-// is also compiled in on their credential are left, they have somewhere to run.
+// is also compiled in on their credential are left, they have somewhere to run.  An
+// ingester that runs the plugin in place of an older compiled-in kind counts as having it,
+// see dynamic.PluginStatus.CompiledVersion.
+//
+// A runner bound to no credential runs nowhere, with or without the plugin.  It is left
+// while any ingester has the kind compiled in, since it can be bound to that one's.
 //
 // The two stores are separate, so this cannot be one transaction.  The runners go first
 // and the plugin last, which makes a call that failed part way safe to repeat.
@@ -642,11 +647,25 @@ func RemovePlugin(s Store, ps PluginStore, kind string, withRunners bool) (delet
 			}
 		}
 	}
+	// where the plugin has taken a compiled-in kind's place the registration is the plugin's,
+	// and what it stands in for is in the ingester's report on it
+	reports, err := ps.PluginReports()
+	if err != nil {
+		return 0, err
+	}
+	for _, row := range reports {
+		if slices.ContainsFunc(row.Report.Plugins, func(st dynamic.PluginStatus) bool {
+			return st.Kind == kind && st.State == dynamic.PluginLoaded && st.CompiledVersion != ``
+		}) {
+			compiled[row.Credential] = true
+		}
+	}
 	var stranded []uuid.UUID
 	for _, rd := range runners {
-		if rd.Kind == kind && !compiled[rd.CredentialID] {
-			stranded = append(stranded, rd.UUID)
+		if rd.Kind != kind || compiled[rd.CredentialID] || (rd.CredentialID == uuid.Nil() && len(compiled) > 0) {
+			continue
 		}
+		stranded = append(stranded, rd.UUID)
 	}
 	if len(stranded) > 0 && !withRunners {
 		return 0, fmt.Errorf("%w: %d runner(s) of %s could not run without it", ErrPluginInUse, len(stranded), kind)

@@ -129,12 +129,25 @@ func (rm *runtimeManager) createRunners(c *cfgType, ib base.IngesterBase) (err e
 	if c == nil {
 		return fmt.Errorf("nil config, can't create runners")
 	}
-	for name, builder := range rm.builders(c) {
+	for name, builder := range c.Builders() {
 		if err = rm.createRunner(name, builder); err != nil {
 			if errors.Is(err, errExists) {
 				continue // just skip it
 			}
 			return // this is an actual error
+		}
+	}
+	// A delivered plugin is not this ingester's own code or configuration, and it and its
+	// configurations are still on disk at the next start.  One that will not build costs
+	// itself and nothing else: failing here would keep every ingester down until somebody
+	// removed a file by hand.
+	for name, builder := range rm.plugins.builders() {
+		if lerr := rm.createRunner(name, builder); lerr != nil && !errors.Is(lerr, errExists) {
+			rm.lgr.Error("failed to create an ingester from a delivered plugin, it is not being run",
+				log.KV("kind", builder.Kind()),
+				log.KV("name", name),
+				log.KV("uuid", builder.UUID()),
+				log.KVErr(lerr))
 		}
 	}
 	return nil

@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -289,9 +290,7 @@ func (r *Runtime) State() map[string]string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make(map[string]string, len(r.store))
-	for k, v := range r.store {
-		out[k] = v
-	}
+	maps.Copy(out, r.store)
 	return out
 }
 

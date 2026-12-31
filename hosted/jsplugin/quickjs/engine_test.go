@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -250,6 +251,52 @@ func TestResultLimit(t *testing.T) {
 	}
 	if parts, err := inst.Call(ctx, f, 1200); err != nil || len(parts) != 2 {
 		t.Fatalf("a result at the limit was refused: %v", err)
+	}
+}
+
+// TestArrayElementLimit covers an array whose length is all there is to it.  It costs the
+// script nothing, so the host must turn it down before making room for its elements.
+func TestArrayElementLimit(t *testing.T) {
+	i := newTestInstance(t, InstanceConfig{})
+	ctx := context.Background()
+	if err := i.Eval(ctx, `t.js`, `function arr(n) { const a = []; a.length = Number(n); return n > 200000 ? a : a.fill(1); }`); err != nil {
+		t.Fatal(err)
+	}
+	f, err := i.Global(ctx, `arr`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err = i.Call(ctx, f, -1, Text(`16777216`)); !errors.Is(err, ErrResultTooLarge) {
+		t.Fatalf("an array of 16777216 elements: %v", err)
+	}
+	runtime.ReadMemStats(&after)
+	if got := after.TotalAlloc - before.TotalAlloc; got > 16<<20 {
+		t.Errorf("refusing the array allocated %d bytes", got)
+	}
+	// what a drain may really return still fits
+	if parts, err := i.Call(ctx, f, -1, Text(`101001`)); err != nil || len(parts) != 101001 {
+		t.Errorf("an array of 101001 elements: %d parts, %v", len(parts), err)
+	}
+}
+
+// TestCompile covers parsing a script without running it.
+func TestCompile(t *testing.T) {
+	i := newTestInstance(t, InstanceConfig{})
+	ctx := context.Background()
+	if err := i.Compile(ctx, `t.js`, `globalThis.ran = true; throw new Error("ran")`); err != nil {
+		t.Fatalf("a script that parses: %v", err)
+	}
+	if _, err := i.Global(ctx, `ran`); err == nil {
+		t.Error("compiling a script ran it")
+	}
+	var se *ScriptError
+	if err := i.Compile(ctx, `t.js`, `this is not javascript (`); !errors.As(err, &se) || !strings.Contains(err.Error(), `SyntaxError`) {
+		t.Fatalf("a script that does not parse: %v", err)
+	}
+	if err := i.Eval(ctx, `t.js`, `1`); err != nil {
+		t.Errorf("the instance cannot be used afterwards: %v", err)
 	}
 }
 
