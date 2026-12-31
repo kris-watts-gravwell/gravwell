@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Cloud activity</title>
+  <g fill="none" stroke="#3b82c4" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10 17.5H7a4 4 0 0 1-.5-8A5.5 5.5 0 0 1 17 8.5a4.5 4.5 0 0 1 3.5 3"/>
+    <circle cx="15.5" cy="15.5" r="3.5" stroke="#e0913a"/>
+    <path d="M18.2 18.2L21 21" stroke="#e0913a"/>
+  </g>
+</svg>

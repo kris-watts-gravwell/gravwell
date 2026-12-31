@@ -5,6 +5,8 @@
   "version": "1.0.0",
   "description": "Polls Microsoft Graph, Azure Resource Manager and Microsoft Defender APIs for sign-ins, audit logs, alerts, incidents, activity logs, advanced hunting tables and inventory, with one Entra app registration.",
   "sha256": "77000bfe431dad40f2705707ce47aeda2ff9b98c26abc6da211c105b6a7d89eb",
+  "licenseSHA256": "54c87f0a99721e2fc029fbd81e6a4fb1c1d87cbb397d159a242bde4ad5f7c169",
+  "iconSHA256": "d9abeb7865a5d0375db5e72b1d29fcb44530e3c32a39e1a8dee816ce4c83e06b",
   "streams": [
     "entra-signins",
     "entra-directory-audits",

@@ -70,6 +70,13 @@ func TestPluginUpload(t *testing.T) {
 	if pv, err := h.store.PluginVersion(p.Digest()); err != nil || pv.Kind != canaryKind {
 		t.Fatalf("the uploaded plugin is not stored: %v", err)
 	}
+	// it is drawn with the icon it came with, rebuilt, and its license can be read
+	if _, panel := h.get(t, `/ui/plugins`); !strings.Contains(panel, `<title>Honeypot</title>`) || strings.Contains(panel, string(p.Icon)) {
+		t.Errorf("the panel does not draw the plugin's icon:\n%s", panel)
+	}
+	if code, text := h.get(t, `/ui/plugins/license?digest=`+p.Digest()); code != http.StatusOK || text != string(p.License) {
+		t.Errorf("the license reads:\n%s", text)
+	}
 	// stored is not enabled
 	if pl, _ := h.store.Plugin(canaryKind); pl.Enabled != `` {
 		t.Error("uploading a plugin enabled it")

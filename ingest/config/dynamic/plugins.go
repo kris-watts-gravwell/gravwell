@@ -15,7 +15,7 @@ import (
 )
 
 // A delivered plugin is code a webserver holds and an ingester runs: a manifest, the
-// source the manifest pins and, usually, a signature.  This file is what the two ends say
+// source, license and icon the manifest pins and, usually, a signature.  This file is what the two ends say
 // to each other about them.  What a plugin is, and whether one may be run, is decided
 // elsewhere: the wire carries a plugin as bytes and names it by a digest.
 //
@@ -48,7 +48,7 @@ const (
 // PluginInfo names one version of one plugin.
 //
 // Digest is the identity: the hex SHA-256 of the manifest's bytes.  The manifest pins the
-// source, so two versions with one digest are the same plugin, and everything that stores,
+// other files, so two versions with one digest are the same plugin, and everything that stores,
 // sends, caches or reports a plugin refers to it this way.  The other members are read out
 // of the manifest for whoever has to choose or display one without parsing it.
 type PluginInfo struct {
@@ -58,7 +58,7 @@ type PluginInfo struct {
 	Digest  string
 	Engine  string `json:",omitempty"` // what runs it, see PluginReport.Engine
 	API     int    `json:",omitempty"` // the engine API version it was written for
-	Size    int    `json:",omitempty"` // manifest, source and signature together, in bytes
+	Size    int    `json:",omitempty"` // all of its files together, in bytes
 }
 
 var pluginDigestRx = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -101,15 +101,23 @@ type GetPluginRequest struct {
 	Digest string
 }
 
-// PluginPackage is a plugin version as it is sent: its three parts, as bytes.
+// PluginPackage is a plugin version as it is sent: its files, as bytes.  Only the
+// signature is optional.
 //
 // The receiver believes none of it.  It checks that Manifest hashes to the digest it
-// asked for, that the signature is one it trusts, and that Source is what the manifest
-// pins, in that order and before anything is evaluated.
+// asked for, that the signature is one it trusts, and that Source, License and Icon are
+// what the manifest pins, in that order and before anything is evaluated.
 type PluginPackage struct {
 	Manifest  []byte
 	Source    []byte
+	License   []byte
+	Icon      []byte // SVG as its author wrote it, not yet safe to put in a page
 	Signature []byte `json:",omitempty"`
+}
+
+// Size is all of the files together, in bytes.
+func (p PluginPackage) Size() int {
+	return len(p.Manifest) + len(p.Source) + len(p.License) + len(p.Icon) + len(p.Signature)
 }
 
 // PluginStatus is what became of one plugin an ingester was offered.

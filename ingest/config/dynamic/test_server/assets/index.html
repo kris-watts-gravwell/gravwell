@@ -454,7 +454,7 @@
 {{- end }}
 {{- range .Plugins }}
 <div class="row plugin">
-	<span class="nm">{{.Kind}}{{if not .Enabled}} <span class="chip off">disabled</span>{{end}}</span>
+	<span class="nm">{{.Icon}}{{.Kind}}{{if not .Enabled}} <span class="chip off">disabled</span>{{end}}</span>
 	<span class="sub mono">{{.ID}}</span>
 	<span class="sub">offered to {{.Offer}}</span>
 	{{- $kind := .Kind }}
@@ -464,6 +464,7 @@
 		{{- if .Enabled }} <span class="chip">enabled</span>{{end}}
 		<span class="mono" title="{{.Digest}}">{{.Short}}&hellip;</span>
 		&middot; {{.Size}} bytes
+		&middot; <a href="/ui/plugins/license?digest={{.Digest}}" target="_blank" rel="noopener">license</a>
 		&middot; {{if .KeyID}}signed, key <span class="mono" title="{{.KeyID}}">{{.KeyShort}}&hellip;</span>{{else}}<span class="bad">not signed</span>{{end}}
 		{{- if .Enabled }}
 		<button type="button" hx-post="/ui/plugins/enable?kind={{$kind | urlquery}}" hx-target="#detail"

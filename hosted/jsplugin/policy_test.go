@@ -23,7 +23,8 @@ func policyManifest(t *testing.T, hosts ...string) *Manifest {
 	t.Helper()
 	b, _ := json.Marshal(map[string]any{
 		"schema": 1, "kind": "Policy", "id": "policy.test", "version": "1.0.0",
-		"sha256":  strings.Repeat("0", 64),
+		"sha256":        strings.Repeat("0", 64),
+		"licenseSHA256": strings.Repeat("0", 64), "iconSHA256": strings.Repeat("0", 64),
 		"streams": []string{"s"}, "defaultTagPrefix": "p",
 		"defaultUUID": "2f0d7c5e-58a3-4c11-9d0e-6b9e3a1f4c77",
 		"config": []map[string]any{

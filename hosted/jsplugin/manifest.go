@@ -46,8 +46,9 @@ var (
 	ErrPinMismatch = manifest.ErrPinMismatch
 )
 
-// Digest returns the hex SHA-256 of a plugin source, which is what goes in a manifest.
-func Digest(source []byte) string { return manifest.Digest(source) }
+// Digest returns the hex SHA-256 of one of a plugin's files, which is what goes in a
+// manifest.
+func Digest(file []byte) string { return manifest.Digest(file) }
 
 // Load parses a manifest, checks it, and checks the source against the digest it pins.
 // Nothing in the source is evaluated here, and a source that does not match the pin

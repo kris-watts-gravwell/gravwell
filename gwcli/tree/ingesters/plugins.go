@@ -11,6 +11,7 @@ package ingesters
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -62,6 +63,7 @@ func newPluginsNav() *cobra.Command {
 		listPlugins(),
 		getPlugins(),
 		showPluginManifest(),
+		showPluginLicense(),
 		uploadPlugins(),
 		enablePlugin(),
 		disablePlugins(),
@@ -372,27 +374,81 @@ func twoArgs(fs *pflag.FlagSet) (string, error) {
 	return "", nil
 }
 
+// pluginManifest fetches a version's manifest. The digest is the SHA-256 of these bytes, so what is reviewed is what
+// gets enabled.
+func pluginManifest(v types.IngesterPluginVersion) ([]byte, error) {
+	m, err := connection.Client.GetIngesterPluginManifest(v.Digest)
+	if err != nil {
+		return nil, pluginErr(err, v.Digest, "plugin version")
+	}
+	if digestHex(m) != v.Digest {
+		return nil, fmt.Errorf("the manifest received doesn't match digest %s, so it isn't shown", v.Digest)
+	}
+	return m, nil
+}
+
+// pluginLicense fetches a version's license, which is held to the digest its manifest names.
+func pluginLicense(v types.IngesterPluginVersion) ([]byte, error) {
+	m, err := pluginManifest(v)
+	if err != nil {
+		return nil, err
+	}
+	var pins struct {
+		License string `json:"licenseSHA256"`
+	}
+	if err = json.Unmarshal(m, &pins); err != nil {
+		return nil, fmt.Errorf("failed to read the manifest: %w", err)
+	}
+	l, err := connection.Client.GetIngesterPluginLicense(v.Digest)
+	if err != nil {
+		return nil, pluginErr(err, v.Digest, "plugin version")
+	}
+	if digestHex(l) != pins.License {
+		return nil, errors.New("the license received isn't the one the manifest names, so it isn't shown")
+	}
+	return l, nil
+}
+
+func digestHex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// showPluginFile prints one of a version's text files, line by line and without control characters.
+func showPluginFile(fetch func(types.IngesterPluginVersion) ([]byte, error)) func(*pflag.FlagSet) ([]scaffold.Result, tea.Cmd) {
+	return func(fs *pflag.FlagSet) ([]scaffold.Result, tea.Cmd) {
+		v, err := resolvePluginVersion(fs.Arg(0), fs.Arg(1))
+		if err != nil {
+			return []scaffold.Result{failed("%v", err)}, nil
+		}
+		b, err := fetch(v)
+		if err != nil {
+			return []scaffold.Result{failed("%v", err)}, nil
+		}
+		lines := strings.Split(strings.TrimRight(string(b), "\r\n"), "\n")
+		return []scaffold.Result{ok("%s", strings.Join(cleanAll(lines), "\n"))}, nil
+	}
+}
+
+func showPluginLicense() action.Pair {
+	return scaffold.NewBasicAction("license",
+		"show a plugin version's license",
+		"Prints the license one stored version was published under.",
+		showPluginFile(pluginLicense),
+		scaffold.BasicOptions{
+			Usage:        "license " + ft.Mandatory("kind") + " " + ft.Mandatory("version"),
+			Example:      "license ThinkstCanary 1.2.0",
+			Requirements: adminOnly,
+			ValidateArgs: twoArgs,
+		})
+}
+
 func showPluginManifest() action.Pair {
 	return scaffold.NewBasicAction("manifest",
 		"show what a plugin version may do",
 		"Prints the manifest of one stored version. It lists the hosts the plugin may call, the tags it may write, the "+
 			"variables it takes and its limits, so read it before you enable a version.",
-		func(fs *pflag.FlagSet) ([]scaffold.Result, tea.Cmd) {
-			v, err := resolvePluginVersion(fs.Arg(0), fs.Arg(1))
-			if err != nil {
-				return []scaffold.Result{failed("%v", err)}, nil
-			}
-			m, err := connection.Client.GetIngesterPluginManifest(v.Digest)
-			if err != nil {
-				return []scaffold.Result{failed("%v", pluginErr(err, v.Digest, "plugin version"))}, nil
-			}
-			// the digest is the SHA-256 of these bytes, so what is reviewed is what gets enabled
-			if sum := sha256.Sum256(m); hex.EncodeToString(sum[:]) != v.Digest {
-				return []scaffold.Result{failed("the manifest received doesn't match digest %s, so it isn't shown", v.Digest)}, nil
-			}
-			lines := strings.Split(strings.TrimRight(string(m), "\r\n"), "\n")
-			return []scaffold.Result{ok("%s", strings.Join(cleanAll(lines), "\n"))}, nil
-		},
+		showPluginFile(pluginManifest),
 		scaffold.BasicOptions{
 			Usage:        "manifest " + ft.Mandatory("kind") + " " + ft.Mandatory("version"),
 			Example:      "manifest ThinkstCanary 1.2.0",

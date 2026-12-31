@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,14 +31,11 @@ import (
 // canary is a real plugin, the one in ../plugins/canary, as a package.
 func canary(t *testing.T) Package {
 	t.Helper()
-	read := func(name string) []byte {
-		b, err := os.ReadFile(filepath.Join(`..`, `plugins`, `canary`, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
+	p, err := ReadDir(filepath.Join(`..`, `plugins`, `canary`))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return Package{Manifest: read(ManifestName), Source: read(SourceName)}
+	return p
 }
 
 // reworded is the canary's manifest with its description changed: a different manifest,
@@ -113,7 +109,8 @@ func TestPackOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got.Manifest, p.Manifest) || !bytes.Equal(got.Source, p.Source) || got.Signature != nil {
+	if !bytes.Equal(got.Manifest, p.Manifest) || !bytes.Equal(got.Source, p.Source) || !bytes.Equal(got.License, p.License) ||
+		!bytes.Equal(got.Icon, p.Icon) || got.Signature != nil {
 		t.Error("the plugin did not come back out of its archive as it went in")
 	}
 	if m.Kind != `ThinkstCanary` || m.Version != `1.0.0` {
@@ -124,12 +121,12 @@ func TestPackOpen(t *testing.T) {
 	}
 
 	// the padding a tar writer adds after the end marker is not content
-	padded := gz(t, rawTar(t, []rawEntry{file(ManifestName, p.Manifest), file(SourceName, p.Source)}, make([]byte, 10240)))
+	padded := gz(t, rawTar(t, []rawEntry{file(ManifestName, p.Manifest), file(SourceName, p.Source), file(LicenseName, p.License), file(IconName, p.Icon)}, make([]byte, 10240)))
 	if _, _, err = Open(padded); err != nil {
 		t.Errorf("an archive with ordinary tar padding was refused: %v", err)
 	}
 	// order does not matter, the names do
-	swapped := gz(t, rawTar(t, []rawEntry{file(SourceName, p.Source), file(ManifestName, p.Manifest)}, nil))
+	swapped := gz(t, rawTar(t, []rawEntry{file(IconName, p.Icon), file(LicenseName, p.License), file(SourceName, p.Source), file(ManifestName, p.Manifest)}, nil))
 	if _, _, err = Open(swapped); err != nil {
 		t.Errorf("an archive with the source first was refused: %v", err)
 	}
@@ -137,10 +134,11 @@ func TestPackOpen(t *testing.T) {
 
 // TestOpenRefuses is the list of things an archive may not be.  Nothing is unpacked to
 // disk, so none of these can write a file anywhere, and they are refused all the same: a
-// plugin is exactly its manifest, the source that manifest pins, and a signature.
+// plugin is exactly its manifest, the files that manifest pins, and a signature.
 func TestOpenRefuses(t *testing.T) {
 	p := canary(t)
 	mf, src := file(ManifestName, p.Manifest), file(SourceName, p.Source)
+	lic, ico := file(LicenseName, p.License), file(IconName, p.Icon)
 	typed := func(flag byte, name, link string) rawEntry {
 		return rawEntry{hdr: tar.Header{Typeflag: flag, Name: name, Linkname: link, Mode: 0755}}
 	}
@@ -193,11 +191,21 @@ func TestOpenRefuses(t *testing.T) {
 		`a second compressed member`:          {append(gz(t, rawTar(t, []rawEntry{mf, src}, nil)), gz(t, rawTar(t, []rawEntry{file(`helper.js`, p.Source)}, nil))...), ErrArchive},
 		`bytes after the compressed archive`:  {append(gz(t, rawTar(t, []rawEntry{mf, src}, nil)), `extra`...), ErrArchive},
 		`a truncated archive`:                 {gz(t, rawTar(t, []rawEntry{mf, src}, nil)[:1024]), ErrArchive},
-		`a signature that is not one`:         {gz(t, rawTar(t, []rawEntry{mf, src, file(SignatureName, []byte(`trust me`))}, nil)), ErrSignature},
-		`an empty signature`:                  {gz(t, rawTar(t, []rawEntry{mf, src, file(SignatureName, nil)}, nil)), ErrSignature},
+		`a signature that is not one`:         {gz(t, rawTar(t, []rawEntry{mf, src, lic, ico, file(SignatureName, []byte(`trust me`))}, nil)), ErrSignature},
+		`an empty signature`:                  {gz(t, rawTar(t, []rawEntry{mf, src, lic, ico, file(SignatureName, nil)}, nil)), ErrSignature},
 		`an oversized signature`:              {gz(t, rawTar(t, []rawEntry{mf, src, file(SignatureName, make([]byte, maxSignatureSize+1))}, nil)), ErrArchive},
 		`a source the manifest does not pin`:  {gz(t, rawTar(t, []rawEntry{mf, file(SourceName, wrongPin.Source)}, nil)), manifest.ErrPinMismatch},
 		`a manifest that is not valid`:        {gz(t, rawTar(t, []rawEntry{file(ManifestName, []byte(`{"schema":1}`)), src}, nil)), manifest.ErrManifest},
+		`no license`:                          {gz(t, rawTar(t, []rawEntry{mf, src, ico}, nil)), ErrLicense},
+		`an empty license`:                    {gz(t, rawTar(t, []rawEntry{mf, src, ico, file(LicenseName, nil)}, nil)), ErrLicense},
+		`an oversized license`:                {gz(t, rawTar(t, []rawEntry{mf, src, ico, file(LicenseName, bytes.Repeat([]byte(`x`), MaxLicenseSize+1))}, nil)), ErrLicense},
+		`a license under another name`:        {gz(t, rawTar(t, []rawEntry{mf, src, ico, file(`LICENSE.txt`, p.License)}, nil)), ErrArchive},
+		`another license than the pinned one`: {gz(t, rawTar(t, []rawEntry{mf, src, ico, file(LicenseName, []byte(`All yours`))}, nil)), manifest.ErrPinMismatch},
+		`no icon`:                             {gz(t, rawTar(t, []rawEntry{mf, src, lic}, nil)), ErrIcon},
+		`an oversized icon`:                   {gz(t, rawTar(t, []rawEntry{mf, src, lic, file(IconName, make([]byte, MaxIconSize+1))}, nil)), ErrIcon},
+		`an icon with a script in it`:         {gz(t, rawTar(t, []rawEntry{mf, src, lic, file(IconName, bytes.Replace(p.Icon, []byte(`</svg>`), []byte(`<script>x()</script></svg>`), 1))}, nil)), ErrIcon},
+		`another icon than the pinned one`:    {gz(t, rawTar(t, []rawEntry{mf, src, lic, file(IconName, append(bytes.Clone(p.Icon), ' '))}, nil)), manifest.ErrPinMismatch},
+		`a license that is a link`:            {gz(t, rawTar(t, []rawEntry{mf, src, ico, typed(tar.TypeSymlink, LicenseName, `/etc/passwd`)}, nil)), ErrArchive},
 		`a source over the limit`:             {gz(t, rawTar(t, []rawEntry{mf, file(SourceName, bomb)}, nil)), ErrTooLarge},
 		`files that add up past the limit`:    {gz(t, rawTar(t, []rawEntry{file(ManifestName, bomb[:MaxSize/2+1]), file(SourceName, bomb[:MaxSize/2+1])}, nil)), ErrTooLarge},
 		`padding without end`:                 {gz(t, rawTar(t, []rawEntry{mf, src}, bomb)), ErrTooLarge},
@@ -228,14 +236,14 @@ func TestOpenRefuses(t *testing.T) {
 // TestCheckName is the rule for an entry's name on its own, which is also what a packer
 // asks before it adds a file.
 func TestCheckName(t *testing.T) {
-	for _, ok := range []string{ManifestName, SourceName, SignatureName} {
+	for _, ok := range []string{ManifestName, SourceName, LicenseName, IconName, SignatureName} {
 		if err := CheckName(ok); err != nil {
 			t.Errorf("%q was refused: %v", ok, err)
 		}
 	}
 	for _, bad := range []string{
 		``, `.`, `..`, `/`, `/manifest.json`, `./manifest.json`, `../manifest.json`, `a/manifest.json`, `a\manifest.json`,
-		`manifest.json/`, `C:manifest.json`, `C:\manifest.json`, "manifest.json\x00", `Manifest.json`, `plugin.mjs`, `README.md`,
+		`manifest.json/`, `C:manifest.json`, `C:\manifest.json`, "manifest.json\x00", `Manifest.json`, `plugin.mjs`, `license`, `Icon.svg`, `icon.png`, `README.md`,
 		`manifest.json `, ` plugin.js`,
 	} {
 		if err := CheckName(bad); !errors.Is(err, ErrArchive) {
@@ -412,5 +420,84 @@ func TestKeys(t *testing.T) {
 	}
 	if _, err := Sign(priv[:10], []byte(`{}`)); err == nil {
 		t.Error("a short key signed something")
+	}
+}
+
+// TestCheckLicense is what a license may be: any text file, and nothing that is not one.
+func TestCheckLicense(t *testing.T) {
+	for name, ok := range map[string]string{
+		`one line`:              `MIT`,
+		`page breaks and tabs`:  "Page 1\r\n\f\tPage 2\n",
+		`other languages`:       `Lizenz für Müller © 2026`,
+		`as large as it may be`: strings.Repeat(`x`, MaxLicenseSize),
+	} {
+		if err := checkLicense([]byte(ok)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, bad := range map[string]string{
+		`nothing`: ``, `white space`: " \n\t\n", `too much`: strings.Repeat(`x`, MaxLicenseSize+1),
+		`not UTF-8`: "Lizenz f\xfcr", `a binary`: "%PDF-1.7\x00\x01", `an escape sequence`: "MIT\x1b[2J",
+	} {
+		if err := checkLicense([]byte(bad)); !errors.Is(err, ErrLicense) {
+			t.Errorf("%s: %v, want ErrLicense", name, err)
+		}
+	}
+}
+
+// TestSignatureCoversEveryFile covers what a signature is for.  Swapping any file of a
+// signed plugin is caught, whether or not the manifest is changed to match.
+func TestSignatureCoversEveryFile(t *testing.T) {
+	pub, priv, err := GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := canary(t)
+	if p.Signature, err = Sign(priv, p.Manifest); err != nil {
+		t.Fatal(err)
+	}
+	trust := Trust{Keys: []PublicKey{pub}}
+	for name, swap := range map[string]func(*Package) *[]byte{
+		`source`:  func(p *Package) *[]byte { return &p.Source },
+		`license`: func(p *Package) *[]byte { return &p.License },
+		`icon`:    func(p *Package) *[]byte { return &p.Icon },
+	} {
+		q := p
+		f := swap(&q)
+		was := manifest.Digest(*f)
+		*f = append(bytes.Clone(*f), '\n')
+		if _, err := q.Check(); !errors.Is(err, manifest.ErrPinMismatch) {
+			t.Errorf("another %s: %v, want ErrPinMismatch", name, err)
+		}
+		q.Manifest = bytes.Replace(q.Manifest, []byte(was), []byte(manifest.Digest(*f)), 1)
+		if _, err := q.Check(); err != nil {
+			t.Errorf("another %s, pinned: %v", name, err)
+		}
+		if _, err := trust.Verify(q); err == nil {
+			t.Errorf("another %s, pinned, passed with the old signature", name)
+		}
+	}
+}
+
+// TestInfoCarriesTheIcon covers the kind's description, which is where the icon is served
+// from, and the wire form, which has to carry every file.
+func TestInfoCarriesTheIcon(t *testing.T) {
+	p := canary(t)
+	m, err := p.Check()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, proto, _, err := p.Info(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proto.Metadata.Icon != string(p.Icon) {
+		t.Errorf("the kind is described with the icon %q", proto.Metadata.Icon)
+	}
+	if want := len(p.Manifest) + len(p.Source) + len(p.License) + len(p.Icon); info.Size != want {
+		t.Errorf("size %d, want %d", info.Size, want)
+	}
+	if _, err = FromWire(p.Wire()).Check(); err != nil {
+		t.Errorf("a package does not survive being sent: %v", err)
 	}
 }

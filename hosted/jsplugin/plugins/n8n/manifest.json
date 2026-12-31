@@ -5,6 +5,8 @@
   "version": "1.0.0",
   "description": "Polls the n8n public API for the audit report, credentials, executions, projects, tags, users, variables and workflows.",
   "sha256": "91d05f826a801a10ff83b66f97ded20e54eadee1ec83d2b4073fcb14e5a17f4c",
+  "licenseSHA256": "54c87f0a99721e2fc029fbd81e6a4fb1c1d87cbb397d159a242bde4ad5f7c169",
+  "iconSHA256": "27329cc2be34f77d212b0cffd94492308db36d822634947602251d5386954684",
   "streams": ["audit", "credentials", "executions", "projects", "tags", "users", "variables", "workflows"],
   "streamsFrom": "Dataset",
   "defaultTagPrefix": "n8n",

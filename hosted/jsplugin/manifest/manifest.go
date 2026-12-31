@@ -8,7 +8,7 @@
 
 // Package manifest reads and checks what a JavaScript ingester plugin declares about
 // itself: its kind and version, the configuration it takes, the hosts it may call, the
-// tags it writes to and the digest of its source.
+// tags it writes to and the digests of its files.
 //
 // It is separate from the package that runs plugins so that something which only stores
 // or distributes them, a webserver, can check one with exactly the code an ingester uses
@@ -85,7 +85,7 @@ const (
 
 var (
 	ErrManifest    = errors.New("invalid plugin manifest")
-	ErrPinMismatch = errors.New("plugin source does not match the manifest's sha256")
+	ErrPinMismatch = errors.New("plugin file does not match the manifest")
 
 	// kinds and variable names are written into config files unquoted, this is what the
 	// config loader and the dynamic config system both accept there
@@ -101,8 +101,8 @@ var (
 )
 
 // Manifest describes a plugin: what it is, what configuration it takes, which hosts it
-// may talk to and which tags it writes to.  It also pins the plugin's source by digest,
-// which makes the manifest the one thing that has to be trusted.
+// may talk to and which tags it writes to.  It also pins the plugin's other files by
+// digest, which makes the manifest the one thing that has to be trusted.
 type Manifest struct {
 	Schema int `json:"schema"`
 	// API is the version of the JavaScript API the plugin was written against.
@@ -117,6 +117,10 @@ type Manifest struct {
 	Description string `json:"description,omitempty"`
 	// SHA256 is the hex SHA-256 of the plugin source.
 	SHA256 string `json:"sha256"`
+	// LicenseSHA256 and IconSHA256 are the same for the plugin's license and icon.  Both
+	// are part of every plugin, and what a signature vouches for includes them.
+	LicenseSHA256 string `json:"licenseSHA256"`
+	IconSHA256    string `json:"iconSHA256"`
 	// Streams are the kinds of entry the plugin emits, and what it names in gw.emit.  Each
 	// is written to the tag <prefix>-<stream> unless StreamTags or a Tag-Name says
 	// otherwise.
@@ -149,8 +153,6 @@ type Manifest struct {
 	Limits Limits `json:"limits"`
 	// Docs are links to documentation, shown next to the kind.
 	Docs []dynamic.DocLink `json:"docs,omitempty"`
-	// Icon is an optional SVG icon.
-	Icon string `json:"icon,omitempty"`
 
 	// digest is the SHA-256 of the manifest as it was parsed.  Two manifests are the
 	// same manifest when this matches, the script they pin being the same is not enough:
@@ -223,15 +225,25 @@ type Plugin struct {
 	Source   string
 }
 
-// Digest returns the hex SHA-256 of a plugin source, which is what goes in a manifest.
-func Digest(source []byte) string {
-	sum := sha256.Sum256(source)
+// Digest returns the hex SHA-256 of one of a plugin's files, which is what goes in a
+// manifest.
+func Digest(file []byte) string {
+	sum := sha256.Sum256(file)
 	return hex.EncodeToString(sum[:])
+}
+
+// CheckPin checks one of a plugin's files against the digest the manifest pins it by.
+func (m *Manifest) CheckPin(name string, file []byte, pin string) error {
+	if got := Digest(file); subtle.ConstantTimeCompare([]byte(got), []byte(pin)) != 1 {
+		return fmt.Errorf("%w: %s is %s, the manifest pins %s", ErrPinMismatch, name, got, pin)
+	}
+	return nil
 }
 
 // Load parses a manifest, checks it, and checks the source against the digest it pins.
 // Nothing in the source is evaluated here, and a source that does not match the pin
-// never is.
+// never is.  The license and icon are not needed to run a plugin and are not checked
+// here, the bundle package holds a whole plugin to its manifest.
 func Load(manifestJSON, source []byte) (*Plugin, error) {
 	m, err := Parse(manifestJSON)
 	if err != nil {
@@ -242,8 +254,8 @@ func Load(manifestJSON, source []byte) (*Plugin, error) {
 	} else if len(source) > MaxSourceSize {
 		return nil, fmt.Errorf("plugin source is %d bytes, the limit is %d", len(source), MaxSourceSize)
 	}
-	if got := Digest(source); subtle.ConstantTimeCompare([]byte(got), []byte(m.SHA256)) != 1 {
-		return nil, fmt.Errorf("%w: source is %s, manifest pins %s", ErrPinMismatch, got, m.SHA256)
+	if err = m.CheckPin(`plugin.js`, source, m.SHA256); err != nil {
+		return nil, err
 	}
 	return &Plugin{Manifest: m, Source: string(source)}, nil
 }
@@ -298,8 +310,12 @@ func (m *Manifest) validate() (err error) {
 	if _, err = types.ParseCanonicalVersion(m.Version); err != nil {
 		return fmt.Errorf("version %q: each part has to fit in 32 bits", m.Version)
 	}
-	if !shaRx.MatchString(m.SHA256) {
-		return errors.New("sha256 must be 64 lower case hex digits")
+	for _, pin := range []struct{ name, digest string }{
+		{`sha256`, m.SHA256}, {`licenseSHA256`, m.LicenseSHA256}, {`iconSHA256`, m.IconSHA256},
+	} {
+		if !shaRx.MatchString(pin.digest) {
+			return fmt.Errorf("%s must be 64 lower case hex digits", pin.name)
+		}
 	}
 	// required: without it an instance configured with no Ingester-UUID has no identity
 	// to keep its state under, and the error for that turns up far from its cause
@@ -602,10 +618,10 @@ func (m *Manifest) DefaultInterval() time.Duration {
 }
 
 // Metadata is the description of the plugin the dynamic configuration system shows next
-// to its kind.
+// to its kind.  The icon is not in the manifest and so not in here, bundle.Package.Info
+// adds it.
 func (m *Manifest) Metadata() *dynamic.RunnerMetadata {
 	return &dynamic.RunnerMetadata{
-		Icon:          m.Icon,
 		Documentation: m.Docs,
 		Version:       dynamic.Version(m.Version),
 		Description:   m.Description,

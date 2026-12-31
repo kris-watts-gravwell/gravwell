@@ -26,14 +26,11 @@ import (
 // plugin is one of the real plugins in ../plugins, as a package.
 func plugin(t *testing.T, name string) bundle.Package {
 	t.Helper()
-	read := func(file string) []byte {
-		b, err := os.ReadFile(filepath.Join(`..`, `plugins`, name, file))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
+	p, err := bundle.ReadDir(filepath.Join(`..`, `plugins`, name))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return bundle.Package{Manifest: read(bundle.ManifestName), Source: read(bundle.SourceName)}
+	return p
 }
 
 func signer(t *testing.T) (bundle.PublicKey, ed25519.PrivateKey) {
@@ -225,7 +222,7 @@ func TestSyncRefuses(t *testing.T) {
 		`no signature`:                          {offer(t, plain), &plain, `not signed`},
 		`a key that is not listed`:              {offer(t, foreign), &foreign, `not trusted`},
 		`a signature made for another plugin`:   {offer(t, moved), &moved, `does not match`},
-		`a source the manifest does not pin`:    {offer(t, swapped), &swapped, `sha256`},
+		`a source the manifest does not pin`:    {offer(t, swapped), &swapped, `does not match the manifest`},
 		// the order of the checks: the signature is asked about before the source is
 		`unsigned and a swapped source`: {offer(t, unsignedSwapped), &unsignedSwapped, `not signed`},
 		// and that it is the right plugin at all before either

@@ -30,6 +30,7 @@ const (
 	INGESTER_PLUGIN_VERSIONS_URL             = `/api/ingester-plugin-versions`
 	INGESTER_PLUGIN_VERSIONS_DIGEST_URL      = `/api/ingester-plugin-versions/%s`
 	INGESTER_PLUGIN_VERSIONS_DIGEST_MANIFEST = `/api/ingester-plugin-versions/%s/manifest`
+	INGESTER_PLUGIN_VERSIONS_DIGEST_LICENSE  = `/api/ingester-plugin-versions/%s/license`
 	INGESTER_PLUGIN_VERSIONS_DIGEST_CONTENT  = `/api/ingester-plugin-versions/%s/content`
 	LIST_INGESTER_PLUGIN_VERSIONS_URL        = `/api/list/ingester-plugin-versions`
 
@@ -139,6 +140,11 @@ func (c *Client) UploadIngesterPluginVersion(archive []byte) (pv types.IngesterP
 // It says what the plugin may do: the hosts it may call, the tags it may write and what it is configured with.
 func (c *Client) GetIngesterPluginManifest(digest string) ([]byte, error) {
 	return c.ingesterPluginBytes(INGESTER_PLUGIN_VERSIONS_DIGEST_MANIFEST, digest)
+}
+
+// GetIngesterPluginLicense returns the text of a version's license exactly as it was uploaded.
+func (c *Client) GetIngesterPluginLicense(digest string) ([]byte, error) {
+	return c.ingesterPluginBytes(INGESTER_PLUGIN_VERSIONS_DIGEST_LICENSE, digest)
 }
 
 // DownloadIngesterPluginVersion returns a version as a .gwplugin archive.

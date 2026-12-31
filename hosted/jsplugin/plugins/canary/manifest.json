@@ -5,6 +5,8 @@
   "version": "1.0.0",
   "description": "Polls a Thinkst Canary console for incidents and audit trail events.",
   "sha256": "523aafce724d82aa0f2570794010028ca980720801a2dc6de844d2f7d4dcaae1",
+  "licenseSHA256": "54c87f0a99721e2fc029fbd81e6a4fb1c1d87cbb397d159a242bde4ad5f7c169",
+  "iconSHA256": "f2a019b3637f08ab4d918de38158a307d697dcce3e6b68ea5672eb84c958e372",
   "streams": ["incident", "audit"],
   "streamsFrom": "Api",
   "defaultTagPrefix": "thinkst",

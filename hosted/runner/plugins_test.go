@@ -11,7 +11,6 @@ package main
 import (
 	"context"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -31,14 +30,11 @@ import (
 // canaryPackage is the canary plugin written for the JavaScript runtime.
 func canaryPackage(t *testing.T) bundle.Package {
 	t.Helper()
-	read := func(name string) []byte {
-		b, err := os.ReadFile(filepath.Join(`..`, `jsplugin`, `plugins`, `canary`, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
+	p, err := bundle.ReadDir(filepath.Join(`..`, `jsplugin`, `plugins`, `canary`))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return bundle.Package{Manifest: read(bundle.ManifestName), Source: read(bundle.SourceName)}
+	return p
 }
 
 // TestPluginTrust covers reading whose plugins an ingester runs out of its configuration.

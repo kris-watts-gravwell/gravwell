@@ -78,6 +78,8 @@ func pluginOf(kind, id, version string) (PluginVersion, dynamic.PluginPackage) {
 	pkg := dynamic.PluginPackage{
 		Manifest: []byte(`{"kind":"` + kind + `","id":"` + id + `","version":"` + version + `"}`),
 		Source:   []byte(`gw.register({ poll() {} }); // ` + kind + ` ` + version),
+		License:  []byte(`Do as you like with ` + kind + ` ` + version),
+		Icon:     []byte(`<svg><desc>` + kind + ` ` + version + `</desc></svg>`),
 	}
 	sum := sha256.Sum256(pkg.Manifest)
 	proto := dynamic.RunnerDefinition{
@@ -88,7 +90,7 @@ func pluginOf(kind, id, version string) (PluginVersion, dynamic.PluginPackage) {
 	}
 	return PluginVersion{
 		Kind: kind, ID: id, Version: version, Digest: hex.EncodeToString(sum[:]),
-		Engine: suiteEngine, API: 1, Size: len(pkg.Manifest) + len(pkg.Source),
+		Engine: suiteEngine, API: 1, Size: pkg.Size(),
 		Prototype: proto,
 	}, pkg
 }
@@ -216,7 +218,9 @@ func testPluginsPutAndRead(t *testing.T, ps PluginStore) {
 	}
 	// the store kept its own copy: what the caller does with theirs afterwards is theirs
 	pkg.Source[0] ^= 0xff
-	if again, _ := ps.PluginPackage(pv.Digest); bytes.Equal(again.Source, pkg.Source) {
+	pkg.License[0] ^= 0xff
+	pkg.Icon[0] ^= 0xff
+	if again, _ := ps.PluginPackage(pv.Digest); bytes.Equal(again.Source, pkg.Source) || bytes.Equal(again.License, pkg.License) || bytes.Equal(again.Icon, pkg.Icon) {
 		t.Error("the store holds the caller's slice rather than a copy of it")
 	}
 

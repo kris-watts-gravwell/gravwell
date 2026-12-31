@@ -5,6 +5,8 @@
   "version": "1.0.0",
   "description": "Polls a HubSpot account's activity APIs for audit logs, login activity and security activity.",
   "sha256": "449a940ebd02918a44a6d6d503de010d4b186eec70c568f07e23a311d3a11bd6",
+  "licenseSHA256": "54c87f0a99721e2fc029fbd81e6a4fb1c1d87cbb397d159a242bde4ad5f7c169",
+  "iconSHA256": "f58ab3691c23e4fb1a4dccd2b39b9a649862d28a06cbe7c7492b8c52964dec9e",
   "streams": ["audit", "login", "security"],
   "streamsFrom": "Api",
   "defaultTagPrefix": "hubspot",

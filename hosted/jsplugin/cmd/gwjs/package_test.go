@@ -141,7 +141,7 @@ func TestKeygenSignPackVerify(t *testing.T) {
 	}
 }
 
-// TestPackTakesPlainFilesOnly covers what pack will read.  A plugin is three plain files
+// TestPackTakesPlainFilesOnly covers what pack will read.  A plugin is a few plain files
 // in its own directory, and a name that is a link or a directory is refused rather than
 // followed: an archive never ends up holding something from somewhere else.
 func TestPackTakesPlainFilesOnly(t *testing.T) {
@@ -195,6 +195,50 @@ func TestPackTakesPlainFilesOnly(t *testing.T) {
 	}
 	if bytes.Contains(archive, []byte(`not part of it`)) {
 		t.Error("a file that is not part of the plugin was packed")
+	}
+}
+
+// TestLicenseAndIconAreRequired covers an author who left one out, or whose icon is more
+// than a drawing.  Every command that would make something of the plugin says so.
+func TestLicenseAndIconAreRequired(t *testing.T) {
+	work := t.TempDir()
+	key := filepath.Join(work, `k`)
+	mustGwjs(t, `keygen`, `-out`, key)
+	refused := func(dir, want string) {
+		t.Helper()
+		for _, args := range [][]string{{`pin`, dir}, {`check`, dir}, {`sign`, dir, `-key`, key + keyExt}, {`pack`, dir, `-o`, filepath.Join(work, `x`)}} {
+			if _, err := gwjs(t, args...); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("gwjs %s: %v, want %q", args[0], err, want)
+			}
+		}
+	}
+	for _, name := range []string{licenseFile, iconFile} {
+		dir := writePlugin(t)
+		mustGwjs(t, `pin`, dir)
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+		refused(dir, name)
+	}
+	dir := writePlugin(t)
+	mustGwjs(t, `pin`, dir)
+	if err := os.WriteFile(filepath.Join(dir, iconFile), []byte(strings.Replace(testIcon, `<circle`, `<circle onclick="x()"`, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refused(dir, `onclick`)
+
+	// an edit to either has to be pinned, like one to the source
+	dir = writePlugin(t)
+	mustGwjs(t, `pin`, dir)
+	if err := os.WriteFile(filepath.Join(dir, licenseFile), []byte(`Another License`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gwjs(t, `check`, dir); err == nil || !strings.Contains(err.Error(), `LICENSE is `) {
+		t.Errorf("an edited license that was not pinned: %v", err)
+	}
+	mustGwjs(t, `pin`, dir)
+	if out := mustGwjs(t, `check`, dir); !strings.Contains(out, `"Another License"`) {
+		t.Errorf("check does not say what the license is:\n%s", out)
 	}
 }
 

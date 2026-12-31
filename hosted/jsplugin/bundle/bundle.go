@@ -7,13 +7,14 @@
  **************************************************************************/
 
 // Package bundle is a JavaScript ingester plugin as it is stored, uploaded and delivered:
-// one archive holding the manifest, the source the manifest pins and, when the plugin is
-// signed, a signature over the manifest.
+// one archive holding the manifest, the three files the manifest pins, which are the
+// source, the license and the icon, and, when the plugin is signed, a signature over the
+// manifest.
 //
 // The archive is a gzip-compressed tar and is only ever read into memory.  Nothing in
 // this package writes an entry to disk under the name the archive gave it, and an archive
 // is held to being exactly the files a plugin is made of: no directories, no links, no
-// entry whose name is anything but one of the three this package knows, and none of them
+// entry whose name is anything but one of the five this package knows, and none of them
 // twice.  A manifest decides what a plugin may do, so anything that rides along beside it
 // is refused rather than ignored.
 //
@@ -31,9 +32,12 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gravwell/gravwell/v4/hosted/jsplugin/manifest"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
+	"github.com/gravwell/gravwell/v4/ingest/config/dynamic/icon"
 )
 
 const (
@@ -43,10 +47,12 @@ const (
 	// MediaType is what an archive is served and uploaded as.
 	MediaType = `application/gzip`
 
-	// ManifestName, SourceName and SignatureName are the only entries an archive may
-	// hold.  The first two are required.
+	// These are the only entries an archive may hold.  All but the signature are
+	// required.
 	ManifestName  = `manifest.json`
 	SourceName    = `plugin.js`
+	LicenseName   = `LICENSE`
+	IconName      = `icon.svg`
 	SignatureName = `manifest.sig`
 
 	// MaxSize is the most a plugin may come to: its files added together, and separately
@@ -54,7 +60,10 @@ const (
 	// in one message, so a plugin is always delivered whole.
 	MaxSize = 1024 * 1024
 
-	// maxSignatureSize bounds the one entry nothing else bounds.
+	// MaxLicenseSize and MaxIconSize are the most those two files may be.
+	MaxLicenseSize = 64 * 1024
+	MaxIconSize    = icon.MaxStrictSize
+
 	maxSignatureSize = 4096
 
 	// maxPadding is how many zero bytes may follow the archive inside the compressed
@@ -67,23 +76,31 @@ var (
 	ErrArchive = errors.New("invalid plugin archive")
 	// ErrTooLarge is wrapped when an archive or its contents pass MaxSize.
 	ErrTooLarge = errors.New("plugin is too large")
+	// ErrLicense is wrapped when a plugin has no license, or one that is not a text file
+	// of at most MaxLicenseSize.
+	ErrLicense = errors.New("invalid plugin license")
+	// ErrIcon is wrapped when a plugin has no icon, or one that icon.CheckStrict refuses.
+	ErrIcon = errors.New("invalid plugin icon")
 )
 
 // Package is one version of one plugin.
 //
 // Manifest is the manifest exactly as its author wrote it.  The bytes matter: a plugin
 // version is named by their digest and a signature is made over them, so they are never
-// re-encoded.
+// re-encoded.  The other files are kept as they were written too, the manifest pins each.
 type Package struct {
 	Manifest  []byte
 	Source    []byte
+	License   []byte // the contents of LICENSE, for people to read
+	Icon      []byte // the contents of icon.svg
 	Signature []byte // the contents of manifest.sig, nil when the plugin is not signed
 }
 
 // Open reads an archive and checks everything about it that can be checked without
-// deciding whom to trust: its form, its size, that the manifest is a valid one and that
-// the source is the one the manifest pins.  A signature is checked for form only, see
-// Trust.Verify for whether it is believed.
+// deciding whom to trust: its form, its size, that the manifest is a valid one, that the
+// license is text and the icon a plain drawing, and that the source, license and icon are
+// the ones the manifest pins.  A signature is checked for form only, see Trust.Verify for
+// whether it is believed.
 //
 // It returns the package and the parsed manifest.  Nothing is evaluated.
 func Open(archive []byte) (pkg Package, m *manifest.Manifest, err error) {
@@ -99,11 +116,24 @@ func Open(archive []byte) (pkg Package, m *manifest.Manifest, err error) {
 // Check is the part of Open that is about the contents rather than the archive, for a
 // package that arrived as its parts.
 func (p Package) Check() (*manifest.Manifest, error) {
-	if total := len(p.Manifest) + len(p.Source) + len(p.Signature); total > MaxSize {
+	if total := p.Wire().Size(); total > MaxSize {
 		return nil, fmt.Errorf("%w: its files come to %d bytes, the limit is %d", ErrTooLarge, total, MaxSize)
 	}
 	loaded, err := manifest.Load(p.Manifest, p.Source)
 	if err != nil {
+		return nil, err
+	}
+	m := loaded.Manifest
+	if err = checkLicense(p.License); err != nil {
+		return nil, err
+	} else if err = m.CheckPin(LicenseName, p.License, m.LicenseSHA256); err != nil {
+		return nil, err
+	}
+	if len(p.Icon) == 0 {
+		return nil, fmt.Errorf("%w: %s is missing or empty", ErrIcon, IconName)
+	} else if err = icon.CheckStrict(p.Icon); err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", ErrIcon, IconName, err)
+	} else if err = m.CheckPin(IconName, p.Icon, m.IconSHA256); err != nil {
 		return nil, err
 	}
 	if p.Signature != nil {
@@ -111,11 +141,29 @@ func (p Package) Check() (*manifest.Manifest, error) {
 			return nil, err
 		}
 	}
-	return loaded.Manifest, nil
+	return m, nil
+}
+
+// checkLicense holds a license to being a text file somebody can read.  What it says is
+// not this package's business.
+func checkLicense(b []byte) error {
+	switch {
+	case len(bytes.TrimSpace(b)) == 0:
+		return fmt.Errorf("%w: %s is missing or empty", ErrLicense, LicenseName)
+	case len(b) > MaxLicenseSize:
+		return fmt.Errorf("%w: %s is %d bytes, the limit is %d", ErrLicense, LicenseName, len(b), MaxLicenseSize)
+	case !utf8.Valid(b):
+		return fmt.Errorf("%w: %s is not UTF-8 text", ErrLicense, LicenseName)
+	}
+	// a form feed separates pages in the text of some well known licenses
+	if i := bytes.IndexFunc(b, func(r rune) bool { return unicode.IsControl(r) && !strings.ContainsRune("\t\n\r\f", r) }); i >= 0 {
+		return fmt.Errorf("%w: %s has a control character at byte %d, it has to be plain text", ErrLicense, LicenseName, i)
+	}
+	return nil
 }
 
 // Digest names this version of the plugin: the hex SHA-256 of the manifest's bytes.  The
-// manifest pins the source, so the one digest covers both.
+// manifest pins the other files, so the one digest covers them all.
 func (p Package) Digest() string { return manifest.Digest(p.Manifest) }
 
 // Pack writes a package as an archive.  The package is checked first, so Pack does not
@@ -136,7 +184,7 @@ func (p Package) Pack() ([]byte, error) {
 	entries := []struct {
 		name string
 		body []byte
-	}{{ManifestName, p.Manifest}, {SourceName, p.Source}}
+	}{{ManifestName, p.Manifest}, {SourceName, p.Source}, {LicenseName, p.License}, {IconName, p.Icon}}
 	if p.Signature != nil {
 		entries = append(entries, struct {
 			name string
@@ -181,7 +229,7 @@ func CheckName(name string) error {
 		return fmt.Errorf("%w: entry %q is a path, an archive holds plain files only", ErrArchive, name)
 	}
 	switch name {
-	case ManifestName, SourceName, SignatureName:
+	case ManifestName, SourceName, LicenseName, IconName, SignatureName:
 		return nil
 	}
 	return fmt.Errorf("%w: entry %q is not part of a plugin", ErrArchive, name)
@@ -229,8 +277,16 @@ func unpack(archive []byte) (pkg Package, err error) {
 		seen[hdr.Name] = true
 		if hdr.Size < 0 || hdr.Size > left {
 			return pkg, fmt.Errorf("%w: its files come to more than %d bytes", ErrTooLarge, MaxSize)
-		} else if hdr.Name == SignatureName && hdr.Size > maxSignatureSize {
-			return pkg, fmt.Errorf("%w: %s is %d bytes, the limit is %d", ErrArchive, SignatureName, hdr.Size, maxSignatureSize)
+		}
+		// the entries with a limit of their own are held to it before they are read
+		for _, e := range []struct {
+			name string
+			max  int64
+			err  error
+		}{{SignatureName, maxSignatureSize, ErrArchive}, {LicenseName, MaxLicenseSize, ErrLicense}, {IconName, MaxIconSize, ErrIcon}} {
+			if hdr.Name == e.name && hdr.Size > e.max {
+				return pkg, fmt.Errorf("%w: %s is %d bytes, the limit is %d", e.err, e.name, hdr.Size, e.max)
+			}
 		}
 		left -= hdr.Size
 		body := make([]byte, hdr.Size)
@@ -242,6 +298,10 @@ func unpack(archive []byte) (pkg Package, err error) {
 			pkg.Manifest = body
 		case SourceName:
 			pkg.Source = body
+		case LicenseName:
+			pkg.License = body
+		case IconName:
+			pkg.Icon = body
 		case SignatureName:
 			pkg.Signature = body
 		}
@@ -266,6 +326,8 @@ func unpack(archive []byte) (pkg Package, err error) {
 	} else if !seen[SourceName] {
 		return pkg, fmt.Errorf("%w: it has no %s", ErrArchive, SourceName)
 	}
+	// a missing license or icon is Check's to refuse, as it is for a package that did not
+	// come as an archive
 	return pkg, nil
 }
 
@@ -284,7 +346,8 @@ func bad(budget *io.LimitedReader, format string, args ...any) error {
 //
 // The definition is a description only.  A manifest's defaults are not in it: they are
 // applied by the plugin's host when a runner leaves a variable unset, and are not offered
-// to an operator as what a field starts as.
+// to an operator as what a field starts as.  Its icon is the package's, as uploaded: like
+// any kind's, it goes through icon.Sanitize when it is served.
 func (p Package) Info(m *manifest.Manifest) (info dynamic.PluginInfo, proto dynamic.RunnerDefinition, keyID string, err error) {
 	if m == nil || m.Digest() != p.Digest() {
 		return info, proto, ``, errors.New("that is not this package's manifest")
@@ -295,6 +358,7 @@ func (p Package) Info(m *manifest.Manifest) (info dynamic.PluginInfo, proto dyna
 	for i := range proto.Variables {
 		proto.Variables[i].Value = nil
 	}
+	proto.Metadata.Icon = string(p.Icon)
 	if p.Signature != nil {
 		sig, serr := ParseSignature(p.Signature)
 		if serr != nil {
@@ -305,20 +369,20 @@ func (p Package) Info(m *manifest.Manifest) (info dynamic.PluginInfo, proto dyna
 	info = dynamic.PluginInfo{
 		Kind: m.Kind, ID: m.ID, Version: m.Version, Digest: p.Digest(),
 		Engine: manifest.Engine, API: m.API,
-		Size: len(p.Manifest) + len(p.Source) + len(p.Signature),
+		Size: p.Wire().Size(),
 	}
 	return info, proto, keyID, nil
 }
 
 // Wire is the package in the form it is sent to an ingester in.
 func (p Package) Wire() dynamic.PluginPackage {
-	return dynamic.PluginPackage{Manifest: p.Manifest, Source: p.Source, Signature: p.Signature}
+	return dynamic.PluginPackage{Manifest: p.Manifest, Source: p.Source, License: p.License, Icon: p.Icon, Signature: p.Signature}
 }
 
 // FromWire is a package as it arrived from a webserver.  Nothing about it has been
 // checked.
 func FromWire(w dynamic.PluginPackage) Package {
-	p := Package{Manifest: w.Manifest, Source: w.Source}
+	p := Package{Manifest: w.Manifest, Source: w.Source, License: w.License, Icon: w.Icon}
 	if len(w.Signature) > 0 {
 		p.Signature = w.Signature
 	}

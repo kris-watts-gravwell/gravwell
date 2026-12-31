@@ -43,7 +43,7 @@ func TestARefusedPluginIsNotFetchedAgain(t *testing.T) {
 	l.now = func() time.Time { return now }
 	ws := serving(plain)
 	first := offer(t, plain)
-	first.Size = len(plain.Manifest) + len(plain.Source)
+	first.Size = plain.Wire().Size()
 	refused := func(fetches int, when string) {
 		t.Helper()
 		kinds, st := l.Sync([]dynamic.PluginInfo{first}, ws.fetch)
@@ -169,5 +169,30 @@ func TestTryAsksOncePerConfiguration(t *testing.T) {
 	l.Sync(nil, nil)
 	if len(l.tried) != 0 {
 		t.Errorf("%d answers are held for a plugin that was withdrawn", len(l.tried))
+	}
+}
+
+// TestDeliveredKindHasTheIcon covers what an ingester registers, and a webserver that
+// hands out a signed plugin with somebody else's icon or license in it.
+func TestDeliveredKindHasTheIcon(t *testing.T) {
+	pub, priv := signer(t)
+	p := signed(t, priv, plugin(t, `canary`))
+	l := newLoader(t, filepath.Join(t.TempDir(), `plugins`), bundle.Trust{Keys: []bundle.PublicKey{pub}})
+	kinds, st := l.Sync([]dynamic.PluginInfo{offer(t, p)}, serving(p).fetch)
+	if len(kinds) != 1 || kinds[0].Definition.Metadata.Icon != string(p.Icon) {
+		t.Fatalf("the kind is registered without its icon: %+v", st)
+	}
+	hubspot := plugin(t, `hubspot`)
+	for name, swap := range map[string]func(*dynamic.PluginPackage){
+		`another icon`:    func(w *dynamic.PluginPackage) { w.Icon = hubspot.Icon },
+		`another license`: func(w *dynamic.PluginPackage) { w.License = []byte(`All yours`) },
+		`no license`:      func(w *dynamic.PluginPackage) { w.License = nil },
+	} {
+		l := newLoader(t, filepath.Join(t.TempDir(), `plugins`), bundle.Trust{Keys: []bundle.PublicKey{pub}})
+		sent := p.Wire()
+		swap(&sent)
+		if kinds, st := l.Sync([]dynamic.PluginInfo{offer(t, p)}, func(string) (dynamic.PluginPackage, error) { return sent, nil }); len(kinds) != 0 || st[0].State != dynamic.PluginRefused {
+			t.Errorf("%s: %+v", name, st)
+		}
 	}
 }

@@ -29,7 +29,7 @@ import (
 // cannot get one run that was not signed by a key the ingester's own operator put in the
 // ingester's own configuration file, and neither can anybody who takes the webserver over.
 //
-// The signature is Ed25519 over the manifest's digest.  The manifest pins the source, so
+// The signature is Ed25519 over the manifest's digest.  The manifest pins the other files, so
 // signing the one covers the other.  It is kept beside the manifest rather than inside it:
 // a plugin version is named by the manifest's digest, and that name must not change when a
 // version that was stored unsigned is signed later.

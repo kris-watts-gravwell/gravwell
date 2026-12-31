@@ -244,7 +244,8 @@ func CheckPluginVersion(have []PluginVersion, pv PluginVersion) (same *PluginVer
 
 // SamePackage reports whether two packages are the same bytes.
 func SamePackage(a, b dynamic.PluginPackage) bool {
-	return bytes.Equal(a.Manifest, b.Manifest) && bytes.Equal(a.Source, b.Source) && bytes.Equal(a.Signature, b.Signature)
+	return bytes.Equal(a.Manifest, b.Manifest) && bytes.Equal(a.Source, b.Source) &&
+		bytes.Equal(a.License, b.License) && bytes.Equal(a.Icon, b.Icon) && bytes.Equal(a.Signature, b.Signature)
 }
 
 // DescribeKind picks the one definition that describes a kind on a credential, out of

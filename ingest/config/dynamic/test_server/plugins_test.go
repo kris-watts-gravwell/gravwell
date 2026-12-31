@@ -13,7 +13,6 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,14 +34,11 @@ var pluginDir = filepath.Join(`..`, `..`, `..`, `..`, `hosted`, `jsplugin`, `plu
 // realPlugin is one of those plugins as a package.
 func realPlugin(t *testing.T, name string) bundle.Package {
 	t.Helper()
-	read := func(file string) []byte {
-		b, err := os.ReadFile(filepath.Join(pluginDir, name, file))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
+	p, err := bundle.ReadDir(filepath.Join(pluginDir, name))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return bundle.Package{Manifest: read(bundle.ManifestName), Source: read(bundle.SourceName)}
+	return p
 }
 
 // reversion is a plugin with its version changed, which is another version of the same
@@ -118,8 +114,11 @@ func TestAddPlugin(t *testing.T) {
 		pv.Digest != p.Digest() || pv.Engine != manifest.Engine || pv.API != manifest.APIVersion || pv.Signed() {
 		t.Errorf("stored as %+v", pv.PluginInfo)
 	}
-	if pv.Size != len(p.Manifest)+len(p.Source) {
-		t.Errorf("stored size %d, the plugin is %d bytes", pv.Size, len(p.Manifest)+len(p.Source))
+	if want := len(p.Manifest) + len(p.Source) + len(p.License) + len(p.Icon); pv.Size != want {
+		t.Errorf("stored size %d, the plugin is %d bytes", pv.Size, want)
+	}
+	if pv.Prototype.Metadata.Icon != string(p.Icon) {
+		t.Errorf("the kind is described with the icon %q", pv.Prototype.Metadata.Icon)
 	}
 	if !pv.Prototype.Singleton {
 		t.Error("a plugin was stored as something other than a singleton")
@@ -137,7 +136,7 @@ func TestAddPlugin(t *testing.T) {
 		t.Fatalf("the prototype has no Lookback: %+v", pv.Prototype.Variables)
 	}
 	pkg, err := s.PluginPackage(pv.Digest)
-	if err != nil || !bytes.Equal(pkg.Manifest, p.Manifest) || !bytes.Equal(pkg.Source, p.Source) || pkg.Signature != nil {
+	if err != nil || !server.SamePackage(pkg, p.Wire()) || pkg.Signature != nil {
 		t.Errorf("the stored package is not the bytes that were uploaded (%v)", err)
 	}
 	if _, created, err = s.AddPlugin(packed(t, p)); err != nil || created {
@@ -216,7 +215,7 @@ func TestPluginsAreOfferedByCredentialAndEngine(t *testing.T) {
 		t.Fatalf("fetching a plugin offered to us failed: %v", err)
 	}
 	want := realPlugin(t, `hubspot`)
-	if !bytes.Equal(pkg.Manifest, want.Manifest) || !bytes.Equal(pkg.Source, want.Source) {
+	if !server.SamePackage(pkg, want.Wire()) {
 		t.Error("the plugin that was sent is not the plugin that was stored")
 	}
 	if got, m, err := bundle.Open(packed(t, bundle.FromWire(pkg))); err != nil || m.Kind != `HubSpot` || got.Digest() != hubspot.Digest {

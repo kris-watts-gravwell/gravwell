@@ -101,6 +101,7 @@ func (u *UI) Register(mux *http.ServeMux) {
 	mux.HandleFunc(`POST /ui/credentials/delete`, u.credentialDelete)
 	mux.HandleFunc(`GET /ui/authority.pem`, u.authorityPEM)
 	mux.HandleFunc(`GET /ui/plugins`, u.plugins)
+	mux.HandleFunc(`GET /ui/plugins/license`, u.pluginLicense)
 	mux.HandleFunc(`POST /ui/plugins/upload`, u.pluginUpload)
 	mux.HandleFunc(`POST /ui/plugins/enable`, u.pluginEnable)
 	mux.HandleFunc(`POST /ui/plugins/offer`, u.pluginOffer)

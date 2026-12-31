@@ -1,11 +1,17 @@
 # Writing a JavaScript hosted plugin
 
-A plugin is a directory with two files:
+A plugin is a directory with four files, all of them required:
 
 - `manifest.json` says what the plugin is, what configuration it takes, which hosts it
-  may talk to and which streams of entries it emits. It pins the script by SHA-256.
+  may talk to and which streams of entries it emits. It pins the other three by SHA-256.
 - `plugin.js` is one script. It is evaluated once, in strict mode, in a QuickJS engine
   instance of its own, and calls `gw.register({ poll })`.
+- `LICENSE` is the license the plugin is published under: UTF-8 text, at most 64 KiB.
+- `icon.svg` is the picture shown beside the plugin's kind, see [The icon](#the-icon).
+
+`gwjs pack` makes one `.gwplugin` archive of them, at most 1 MiB in all, and
+`gwjs sign` adds a signature that covers every file. An upload or an ingester refuses a
+plugin that lacks any of them.
 
 `canary/` is the worked example. The API is declared in `../sdk/gravwell.d.ts`; start a
 script with these two lines and an editor will type check it:
@@ -99,6 +105,8 @@ for (const rec of page) gw.emit("users", rec, rec.updated_at, values);
   "version": "1.0.0",
   "description": "One sentence on what it collects.",
   "sha256": "<written by gwjs pin>",
+  "licenseSHA256": "<written by gwjs pin>",
+  "iconSHA256": "<written by gwjs pin>",
   "streams": ["incident", "audit"],
   "streamsFrom": "Api",
   "defaultTagPrefix": "thinkst",
@@ -156,19 +164,43 @@ for (const rec of page) gw.emit("users", rec, rec.updated_at, values);
   every delivered plugin on that runner.
 - A manifest with a member the host does not know is refused.
 
+## The icon
+
+`icon.svg` is a small, plain vector drawing of at most 4 KiB. Draw something of your own
+that says what the plugin collects; a vendor's logo is the vendor's.
+
+- It has the SVG namespace (`xmlns="http://www.w3.org/2000/svg"`, no prefixes), a
+  `viewBox` and at least one shape.
+- It is made of `path`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `rect`, `g`,
+  `defs`, `linearGradient`, `radialGradient`, `stop`, `title` and `desc`, with geometry
+  and presentation attributes such as `fill` and `stroke-width`.
+- Anything else is refused, not cleaned up: scripts, event handlers, `style`, `class`,
+  `foreignObject`, `image`, `use`, links, animation, comments, a DOCTYPE, and any URL,
+  `data:` included. `fill="url(#name)"` may name a gradient in the same file.
+- It is shown at about 20 pixels, on light and dark backgrounds.
+
+The complete list is in `ingest/config/dynamic/icon`. `gwjs pin` and `gwjs check` say what
+is wrong with an icon. Export tools add comments, metadata and classes; an SVG optimiser
+removes them.
+
 ## Tools
 
 ```
-go run ./hosted/jsplugin/cmd/gwjs pin   <dir>     write the script's digest into the manifest
+go run ./hosted/jsplugin/cmd/gwjs pin   <dir>     write its files' digests into the manifest
 go run ./hosted/jsplugin/cmd/gwjs check <dir>     load and describe the plugin
 go run ./hosted/jsplugin/cmd/gwjs run   <dir> -config values.json -state state.json
 go run ./hosted/jsplugin/cmd/gwjs types           print gravwell.d.ts
+go run ./hosted/jsplugin/cmd/gwjs keygen -out <name>            make a key to sign with
+go run ./hosted/jsplugin/cmd/gwjs sign   <dir> -key <name>.key  write manifest.sig
+go run ./hosted/jsplugin/cmd/gwjs pack   <dir> [-o file]        write one .gwplugin archive
+go run ./hosted/jsplugin/cmd/gwjs verify <file> [-key <pub>]    check an archive
 ```
 
 `gwjs run` polls the plugin against the real API with an in-memory runtime, prints each
 entry as a line of JSON on stdout and the plugin's log on stderr, and keeps state in the
-file named by `-state`. Run `gwjs pin` after every edit of `plugin.js`: a script that does
-not match the manifest's digest is never evaluated.
+file named by `-state`. Run `gwjs pin` after every edit of `plugin.js`, `LICENSE` or
+`icon.svg`: a plugin whose files do not match the manifest's digests is not packed, and a
+script that does not match is never evaluated.
 
 ## Tests
 

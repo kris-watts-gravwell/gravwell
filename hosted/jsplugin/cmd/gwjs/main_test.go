@@ -26,6 +26,8 @@ const testManifest = `{
   "id": "clitest.ingesters.gravwell.io",
   "version": "0.1.0",
   "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "licenseSHA256": "",
+  "iconSHA256": "",
   "streams": ["events"],
   "defaultTagPrefix": "cli",
   "defaultUUID": "0d9f5a4e-3c1b-4f77-8a55-2f3d6b7c8e90",
@@ -51,14 +53,17 @@ gw.register({
 });
 `
 
+const testIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>`
+
 func writePlugin(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, manifestFile), []byte(testManifest), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, sourceFile), []byte(testSource), 0o644); err != nil {
-		t.Fatal(err)
+	for name, body := range map[string]string{
+		manifestFile: testManifest, sourceFile: testSource, licenseFile: "Test License\n\nDo as you like.\n", iconFile: testIcon,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return dir
 }
@@ -68,7 +73,7 @@ func TestPinCheckRun(t *testing.T) {
 	var out, errOut bytes.Buffer
 
 	// before it is pinned the plugin does not load
-	if err := run([]string{"check", dir}, &out, &errOut); err == nil || !strings.Contains(err.Error(), "does not match") {
+	if err := run([]string{"check", dir}, &out, &errOut); err == nil || !strings.Contains(err.Error(), "must be 64 lower case hex digits") {
 		t.Fatalf("an unpinned plugin was accepted: %v", err)
 	}
 	if err := run([]string{"pin", dir}, &out, &errOut); err != nil {

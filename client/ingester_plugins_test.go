@@ -61,6 +61,8 @@ func TestIngesterPluginRoutes(t *testing.T) {
 			`GET /api/ingester-plugin-versions/` + testDigest},
 		{"get manifest", `{}`, func(c *Client) error { _, err := c.GetIngesterPluginManifest(testDigest); return err },
 			`GET /api/ingester-plugin-versions/` + testDigest + `/manifest`},
+		{"get license", `x`, func(c *Client) error { _, err := c.GetIngesterPluginLicense(testDigest); return err },
+			`GET /api/ingester-plugin-versions/` + testDigest + `/license`},
 		{"download", `x`, func(c *Client) error { _, err := c.DownloadIngesterPluginVersion(testDigest); return err },
 			`GET /api/ingester-plugin-versions/` + testDigest + `/content`},
 		{"delete version", ``, func(c *Client) error { return c.DeleteIngesterPluginVersion(testDigest, false) },
@@ -186,6 +188,7 @@ func TestIngesterPluginIDs(t *testing.T) {
 		"delete plugin":  func() error { return c.DeleteIngesterPlugin("", true) },
 		"get version":    func() error { _, err := c.GetIngesterPluginVersion(""); return err },
 		"get manifest":   func() error { _, err := c.GetIngesterPluginManifest(""); return err },
+		"get license":    func() error { _, err := c.GetIngesterPluginLicense(""); return err },
 		"download":       func() error { _, err := c.DownloadIngesterPluginVersion(""); return err },
 		"delete version": func() error { return c.DeleteIngesterPluginVersion("", true) },
 	} {

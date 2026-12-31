@@ -11,6 +11,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"html/template"
 	"io"
 	"net/http"
 	"sort"
@@ -49,6 +50,7 @@ type pluginReportView struct {
 type pluginView struct {
 	Kind        string
 	ID          string
+	Icon        template.HTML // the enabled version's, or the highest version's when disabled
 	Enabled     bool
 	OfferAll    bool
 	Offer       string // who it is offered to, in words
@@ -83,6 +85,10 @@ func (u *UI) plugins(w http.ResponseWriter, r *http.Request) {
 		for _, v := range versions {
 			if v.Kind != p.Kind {
 				continue
+			}
+			// highest version first, so the first icon stands until the enabled one is reached
+			if pv.Icon == `` || v.Digest == p.Enabled {
+				pv.Icon, _ = iconFor(v.Prototype.Metadata)
 			}
 			running, rerr := server.RunningPluginVersion(u.store, v.Digest)
 			if rerr != nil {
@@ -141,6 +147,19 @@ func (u *UI) plugins(w http.ResponseWriter, r *http.Request) {
 		out = append(out, pv)
 	}
 	u.render(w, `plugins`, struct{ Plugins []pluginView }{out})
+}
+
+// pluginLicense is the text of one stored version's license, as it was uploaded.
+func (u *UI) pluginLicense(w http.ResponseWriter, r *http.Request) {
+	pkg, err := u.store.PluginPackage(r.FormValue(`digest`))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	// somebody else's text: a browser is to show it and never to guess that it is a page
+	w.Header().Set(`Content-Type`, `text/plain; charset=utf-8`)
+	w.Header().Set(`X-Content-Type-Options`, `nosniff`)
+	w.Write(pkg.License)
 }
 
 // changed draws the outcome of a change to the plugins and has the page fetch the lists

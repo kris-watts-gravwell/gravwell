@@ -10,7 +10,7 @@
 // checks a plugin, pins its source in its manifest, and runs it outside of a runner,
 // printing what it would have ingested.
 //
-//	gwjs pin   <dir>                      write the digest of plugin.js into manifest.json
+//	gwjs pin   <dir>                      write the digests of its files into manifest.json
 //	gwjs check <dir>                      load the plugin and describe it
 //	gwjs run   <dir> -config values.json  poll the plugin and print its entries
 //	gwjs types                            print gravwell.d.ts
@@ -19,7 +19,8 @@
 //	gwjs pack   <dir> [-o file]           write the plugin as one .gwplugin archive
 //	gwjs verify <file> [-key <pub>]...    check an archive and its signature
 //
-// A plugin directory holds manifest.json and plugin.js, and manifest.sig once signed.
+// A plugin directory holds manifest.json, plugin.js, LICENSE and icon.svg, and
+// manifest.sig once signed.
 package main
 
 import (
@@ -44,6 +45,7 @@ import (
 	"github.com/crewjam/rfc5424"
 	"github.com/gravwell/gravwell/v4/hosted"
 	"github.com/gravwell/gravwell/v4/hosted/jsplugin"
+	"github.com/gravwell/gravwell/v4/hosted/jsplugin/bundle"
 	"github.com/gravwell/gravwell/v4/hosted/jsplugin/quickjs"
 	"github.com/gravwell/gravwell/v4/hosted/jsplugin/sdk"
 	"github.com/gravwell/gravwell/v4/hosted/storage"
@@ -51,8 +53,10 @@ import (
 )
 
 const (
-	manifestFile = `manifest.json`
-	sourceFile   = `plugin.js`
+	manifestFile = bundle.ManifestName
+	sourceFile   = bundle.SourceName
+	licenseFile  = bundle.LicenseName
+	iconFile     = bundle.IconName
 )
 
 func main() {
@@ -94,34 +98,40 @@ func run(args []string, stdout, stderr io.Writer) error {
 	return fmt.Errorf("unknown command %q", args[0])
 }
 
-var pinRx = regexp.MustCompile(`("sha256"\s*:\s*")[^"]*(")`)
-
-// pin writes the digest of the plugin source into the manifest.  The manifest is edited
+// pin writes the digests of the plugin's files into the manifest.  The manifest is edited
 // as text so that its formatting and member order are left alone.
 func pin(dir string, stdout io.Writer) error {
-	src, err := os.ReadFile(filepath.Join(dir, sourceFile))
+	pkg, err := bundle.ReadDir(dir)
 	if err != nil {
 		return err
 	}
+	pkg.Signature = nil // one made before now is for another manifest
 	mpath := filepath.Join(dir, manifestFile)
-	mf, err := os.ReadFile(mpath)
-	if err != nil {
-		return err
+	out := pkg.Manifest
+	pins := []struct {
+		member, file string
+		body         []byte
+	}{{`sha256`, sourceFile, pkg.Source}, {`licenseSHA256`, licenseFile, pkg.License}, {`iconSHA256`, iconFile, pkg.Icon}}
+	for _, p := range pins {
+		rx := regexp.MustCompile(`("` + p.member + `"\s*:\s*")[^"]*(")`)
+		if n := len(rx.FindAll(out, -1)); n != 1 {
+			return fmt.Errorf("%s must have exactly one %q member to update, found %d", mpath, p.member, n)
+		}
+		out = rx.ReplaceAll(out, []byte(`${1}`+jsplugin.Digest(p.body)+`${2}`))
 	}
-	if n := len(pinRx.FindAll(mf, -1)); n != 1 {
-		return fmt.Errorf("%s must have exactly one \"sha256\" member to update, found %d", mpath, n)
+	before := pkg.Manifest
+	pkg.Manifest = out
+	if _, err = pkg.Check(); err != nil {
+		return fmt.Errorf("the plugin is not valid: %w", err)
 	}
-	digest := jsplugin.Digest(src)
-	out := pinRx.ReplaceAll(mf, []byte(`${1}`+digest+`${2}`))
-	if _, err = jsplugin.Load(out, src); err != nil {
-		return fmt.Errorf("the manifest is not valid: %w", err)
-	}
-	if !bytes.Equal(out, mf) {
+	if !bytes.Equal(out, before) {
 		if err = os.WriteFile(mpath, out, 0o644); err != nil {
 			return err
 		}
 	}
-	fmt.Fprintf(stdout, "%s  %s\n", digest, filepath.Join(dir, sourceFile))
+	for _, p := range pins {
+		fmt.Fprintf(stdout, "%s  %s\n", jsplugin.Digest(p.body), filepath.Join(dir, p.file))
+	}
 	return nil
 }
 
@@ -140,12 +150,17 @@ func load(dir string) (*jsplugin.Plugin, error) {
 // check loads a plugin the way a runner would, short of giving it a configuration, and
 // prints what the manifest declares.
 func check(dir string, stdout io.Writer) error {
-	p, err := load(dir)
+	pkg, err := bundle.ReadDir(dir)
 	if err != nil {
 		return err
 	}
-	m := p.Manifest
-	fmt.Fprintf(stdout, "kind        %s\nid          %s\nversion     %s\nsource      %d bytes, sha256 %s\n", m.Kind, m.ID, m.Version, len(p.Source), m.SHA256)
+	m, err := pkg.Check()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "kind        %s\nid          %s\nversion     %s\nsource      %d bytes, sha256 %s\n", m.Kind, m.ID, m.Version, len(pkg.Source), m.SHA256)
+	title, _, _ := strings.Cut(strings.TrimSpace(string(pkg.License)), "\n")
+	fmt.Fprintf(stdout, "license     %d bytes, %q\nicon        %d bytes\n", len(pkg.License), strings.TrimSpace(title), len(pkg.Icon))
 	fmt.Fprintf(stdout, "streams     %s (tag prefix %q)\n", strings.Join(m.Streams, ", "), m.DefaultTagPrefix)
 	if len(m.StreamTags) > 0 {
 		var tags []string
@@ -186,7 +201,7 @@ func check(dir string, stdout io.Writer) error {
 	defer inst.Close(context.Background())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	quoted, _ := json.Marshal(p.Source)
+	quoted, _ := json.Marshal(string(pkg.Source))
 	if err = inst.Eval(ctx, m.Kind+`.js`, `new Function(`+string(quoted)+`)`); err != nil {
 		return fmt.Errorf("the script does not parse: %w", err)
 	}

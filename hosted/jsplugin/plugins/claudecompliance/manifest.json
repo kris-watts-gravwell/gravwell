@@ -5,6 +5,8 @@
   "version": "1.0.0",
   "description": "Polls the Claude Compliance API for an organisation's activity events and its directory, chat, project, artifact and session records.",
   "sha256": "ccbbfc97b1672e4c79eb7601a8fb8bbfe3b0d8af4b6d2d01c830023c6652b2aa",
+  "licenseSHA256": "54c87f0a99721e2fc029fbd81e6a4fb1c1d87cbb397d159a242bde4ad5f7c169",
+  "iconSHA256": "94bfc09b531b021e2d7d2a99d4a331d7c37464c2d7a7d224316f9c1f55f604ec",
   "streams": [
     "activities",
     "organizations", "organization-users", "organization-roles", "organization-role", "role-permissions", "organization-settings",

@@ -5,6 +5,8 @@
   "version": "1.0.0",
   "description": "Polls a ServiceNow instance's Table API and REST collections for audit, platform, ITSM, CMDB and other product records.",
   "sha256": "a23230d53b2cd9a5d0d81ec6cb2323c42726e8e95ac89f5cbac07875246b7ad4",
+  "licenseSHA256": "54c87f0a99721e2fc029fbd81e6a4fb1c1d87cbb397d159a242bde4ad5f7c169",
+  "iconSHA256": "aabad2129800d27829de3a03f7c7cd6dbb8e042ae0e5b545698170507985da0f",
   "streams": [
     "audit", "audit-relations", "system", "transactions", "email", "users", "groups",
     "group-members", "user-roles", "roles", "properties", "acls", "incidents", "problems",

@@ -93,6 +93,8 @@ type Loaded struct {
 	Plugin  *jsplugin.Plugin
 	Info    dynamic.PluginInfo
 	Verdict bundle.Verdict
+
+	definition dynamic.RunnerDefinition // the kind as the package describes it
 }
 
 // Loader implements dynamic.PluginLoader for JavaScript plugins.
@@ -222,7 +224,7 @@ func (l *Loader) accept(want dynamic.PluginInfo, pkg bundle.Package) (ld Loaded,
 	if ld.Verdict, err = l.opts.Trust.Verify(pkg); err != nil {
 		return ld, err
 	}
-	// 3. the source is the one the manifest pins, and 4. the manifest is a valid one
+	// 3. its files are the ones the manifest pins, and 4. the manifest is a valid one
 	m, err := pkg.Check()
 	if err != nil {
 		return ld, err
@@ -233,7 +235,7 @@ func (l *Loader) accept(want dynamic.PluginInfo, pkg bundle.Package) (ld Loaded,
 		return ld, fmt.Errorf("the plugin is written for API %d, which this ingester does not have", m.API)
 	}
 	ld.Plugin = &jsplugin.Plugin{Manifest: m, Source: string(pkg.Source)}
-	if ld.Info, _, _, err = pkg.Info(m); err != nil {
+	if ld.Info, ld.definition, _, err = pkg.Info(m); err != nil {
 		return ld, err
 	}
 	return ld, nil
@@ -242,14 +244,8 @@ func (l *Loader) accept(want dynamic.PluginInfo, pkg bundle.Package) (ld Loaded,
 // kind describes a loaded plugin to the dynamic configuration manager.
 func (l *Loader) kind(ld Loaded) (pk dynamic.PluginKind, err error) {
 	m := ld.Plugin.Manifest
-	if pk.Definition, err = m.RunnerDefinition(); err != nil {
-		return pk, err
-	}
-	// a description: the manifest's defaults are applied when a configuration is built,
-	// they are not what a field is offered as
-	for i := range pk.Definition.Variables {
-		pk.Definition.Variables[i].Value = nil
-	}
+	pk.Definition = ld.definition
+	pk.Definition.Variables = slices.Clone(pk.Definition.Variables)
 	md := dynamic.RunnerMetadata{}
 	if pk.Definition.Metadata != nil {
 		md = *pk.Definition.Metadata
@@ -415,7 +411,7 @@ func (l *Loader) obtain(want dynamic.PluginInfo, fetch func(string) (dynamic.Plu
 		}
 	}()
 	// bounded before anything is done with it
-	if total := len(sent.Manifest) + len(sent.Source) + len(sent.Signature); total > bundle.MaxSize {
+	if total := sent.Size(); total > bundle.MaxSize {
 		return ld, fmt.Errorf("%w: what was sent is %d bytes, the limit is %d", bundle.ErrTooLarge, total, bundle.MaxSize)
 	}
 	pkg := bundle.FromWire(sent)

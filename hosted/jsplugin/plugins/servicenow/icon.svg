@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Ticket</title>
+  <g fill="none" stroke="#3b82c4" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 7h18v3a2 2 0 0 0 0 4v3H3v-3a2 2 0 0 0 0-4z"/>
+    <path d="M15 7v1.5M15 11.2v1.6M15 15.5V17"/>
+    <path d="M7 10.5h4.5M7 13.5h3" stroke="#e0913a"/>
+  </g>
+</svg>

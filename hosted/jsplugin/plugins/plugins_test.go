@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gravwell/gravwell/v4/hosted/jsplugin/bundle"
 	"github.com/gravwell/gravwell/v4/hosted/jsplugin/jstest"
 	"github.com/gravwell/gravwell/v4/ingest/config/dynamic"
 )
@@ -29,15 +30,34 @@ func TestEveryPlugin(t *testing.T) {
 		t.Fatalf("no plugins found: %v", err)
 	}
 	kinds, ids, uuids := map[string]string{}, map[string]string{}, map[string]string{}
+	icons := map[string]string{}
+	repoLicense, err := os.ReadFile(filepath.Join(`..`, `..`, `..`, bundle.LicenseName))
+	if err != nil {
+		t.Fatal(err)
+	}
 	mgr := &dynamic.NopManager{}
 	for _, mf := range manifests {
 		dir := filepath.Dir(mf)
 		t.Run(dir, func(t *testing.T) {
 			p, err := jstest.LoadDir(dir)
 			if err != nil {
-				t.Fatalf("does not load (run gwjs pin after editing plugin.js): %v", err)
+				t.Fatalf("does not load (run gwjs pin after editing any of its files): %v", err)
 			}
 			m := p.Manifest
+			pkg, err := bundle.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = pkg.Pack(); err != nil {
+				t.Errorf("does not pack (run gwjs pin after editing any of its files): %v", err)
+			}
+			if string(pkg.License) != string(repoLicense) {
+				t.Error("its license is not the repository's")
+			}
+			if other, dup := icons[string(pkg.Icon)]; dup {
+				t.Errorf("it has the same icon as %s", other)
+			}
+			icons[string(pkg.Icon)] = dir
 			for what, seen := range map[string]map[string]string{m.Kind: kinds, m.ID: ids, m.DefaultUUID: uuids} {
 				if other, dup := seen[strings.ToLower(what)]; dup {
 					t.Errorf("%q is also used by %s", what, other)

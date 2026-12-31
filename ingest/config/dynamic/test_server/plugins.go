@@ -36,7 +36,8 @@ var _ server.PluginStore = (*Store)(nil)
 
 func clonePackage(p dynamic.PluginPackage) dynamic.PluginPackage {
 	return dynamic.PluginPackage{
-		Manifest: bytes.Clone(p.Manifest), Source: bytes.Clone(p.Source), Signature: bytes.Clone(p.Signature),
+		Manifest: bytes.Clone(p.Manifest), Source: bytes.Clone(p.Source),
+		License: bytes.Clone(p.License), Icon: bytes.Clone(p.Icon), Signature: bytes.Clone(p.Signature),
 	}
 }
 
@@ -108,8 +109,8 @@ func (s *Store) PutPluginVersion(pv server.PluginVersion, pkg dynamic.PluginPack
 	if same != nil {
 		cur := s.pluginVersions[same.Digest]
 		if addSignature {
-			// the digest covers the manifest and, through its pin, the source, so the
-			// only thing that can differ is the signature being added
+			// the digest covers the manifest and, through its pins, the other files, so
+			// the only thing that can differ is the signature being added
 			cur.version.KeyID = pv.KeyID
 			cur.pkg.Signature = bytes.Clone(pkg.Signature)
 			s.pluginVersions[same.Digest] = cur

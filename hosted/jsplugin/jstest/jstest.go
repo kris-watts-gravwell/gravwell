@@ -39,7 +39,7 @@ import (
 )
 
 const (
-	// ManifestFile and SourceFile are the names a plugin's two files have in its directory.
+	// ManifestFile and SourceFile are the names of the two files it takes to run a plugin.
 	ManifestFile = `manifest.json`
 	SourceFile   = `plugin.js`
 )

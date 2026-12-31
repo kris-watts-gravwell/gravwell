@@ -30,6 +30,8 @@ func baseManifest() map[string]any {
 		"id":               "test.ingesters.gravwell.io",
 		"version":          "1.2.3",
 		"description":      "A plugin for tests.",
+		"licenseSHA256":    jsplugin.Digest([]byte("license")),
+		"iconSHA256":       jsplugin.Digest([]byte("icon")),
 		"streams":          []string{"events", "audit"},
 		"defaultTagPrefix": "test",
 		"defaultUUID":      testUUID,

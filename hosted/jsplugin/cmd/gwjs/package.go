@@ -84,38 +84,8 @@ func writeNew(pth string, data []byte, mode os.FileMode) error {
 	return err
 }
 
-// readPlain reads one of a plugin's files, which has to be a plain file in the plugin's
-// own directory: not a link to somewhere else and not a directory.
-func readPlain(dir, name string) ([]byte, error) {
-	pth := filepath.Join(dir, name)
-	fi, err := os.Lstat(pth)
-	if err != nil {
-		return nil, err
-	} else if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a plain file", pth)
-	}
-	return os.ReadFile(pth)
-}
-
-// packageOf reads a plugin directory as a package.  The signature is optional.
-func packageOf(dir string) (pkg bundle.Package, err error) {
-	if pkg.Manifest, err = readPlain(dir, manifestFile); err != nil {
-		return
-	}
-	if pkg.Source, err = readPlain(dir, sourceFile); err != nil {
-		return
-	}
-	sig, serr := readPlain(dir, signatureFile)
-	if serr == nil {
-		pkg.Signature = sig
-	} else if !errors.Is(serr, os.ErrNotExist) {
-		return pkg, serr
-	}
-	return pkg, nil
-}
-
 // sign writes a plugin's signature beside its manifest.  The plugin is checked first: a
-// signature says the signer stands behind this manifest and the source it pins, so one is
+// signature says the signer stands behind this manifest and the files it pins, so one is
 // not made for a plugin that would not load.
 func sign(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
@@ -136,7 +106,7 @@ func sign(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", *keyPath, err)
 	}
-	pkg, err := packageOf(dir)
+	pkg, err := bundle.ReadDir(dir)
 	if err != nil {
 		return err
 	}
@@ -158,10 +128,10 @@ func sign(args []string, stdout io.Writer) error {
 
 // pack writes a plugin as the one archive that is uploaded.
 //
-// The archive holds the manifest, the source and, if the plugin has been signed, the
-// signature, by those names and nothing else.  There is nothing to pack a directory
-// structure from: the three files are read by name from the plugin's own directory, and a
-// name that turns out to be a link or a directory is refused rather than followed.
+// The archive holds the manifest, the source, the license, the icon and, if the plugin has
+// been signed, the signature, by those names and nothing else.  There is nothing to pack a
+// directory structure from: the files are read by name from the plugin's own directory,
+// and a name that turns out to be a link or a directory is refused rather than followed.
 func pack(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: gwjs pack <dir> [-o file]")
@@ -173,7 +143,7 @@ func pack(args []string, stdout io.Writer) error {
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 		return errors.New("usage: gwjs pack <dir> [-o file]")
 	}
-	pkg, err := packageOf(dir)
+	pkg, err := bundle.ReadDir(dir)
 	if err != nil {
 		return err
 	}

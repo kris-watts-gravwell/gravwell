@@ -26,7 +26,8 @@ func digestOf(s string) string {
 
 var (
 	// a manifest holding a C1 control character and a bidirectional override, which JSON allows inside a string
-	manifestNew = "{\n  \"kind\": \"Canary\",\n  \"version\": \"1.2.0\",\n  \"http\": {\"allowedHosts\": [\"api.example.com\"]},\n  \"description\": \"a\u009b2J\u202eb\"\n}\n"
+	manifestNew = "{\n  \"kind\": \"Canary\",\n  \"licenseSHA256\": \"" + digestOf(licenseNew) + "\",\n  \"version\": \"1.2.0\",\n  \"http\": {\"allowedHosts\": [\"api.example.com\"]},\n  \"description\": \"a\u009b2J\u202eb\"\n}\n"
+	licenseNew  = "Example License\n\nDo as you like\u009b2J.\n"
 	digestNew   = digestOf(manifestNew)
 	digestOld   = digestOf("old")
 	digestOther = digestOf("other")
@@ -56,6 +57,7 @@ func newPluginFake(t *testing.T) *fakeAPI {
 		pluginVersionJSON("Canary", "1.2.0", digestNew, "", false, "2026-12-01T00:00:00Z"),
 		pluginVersionJSON("Other", "1.2.0", digestOther, "", false, "2026-12-01T00:00:00Z")))
 	f.on("GET /api/ingester-plugin-versions/"+digestNew+"/manifest", manifestNew)
+	f.on("GET /api/ingester-plugin-versions/"+digestNew+"/license", licenseNew)
 	f.on("DELETE /api/ingester-plugin-versions/"+digestNew, ``)
 	status := func(kind, version, digest, state, errText, compiled string, trusted bool) string {
 		return `{"Kind":"` + kind + `","PluginID":"x","Version":"` + version + `","Digest":"` + digest + `","State":"` + state + `","Error":` + jsonOf(errText) +
@@ -118,6 +120,23 @@ func TestPluginManifest(t *testing.T) {
 	f.on("GET /api/ingester-plugin-versions/"+digestNew+"/manifest", strings.Replace(manifestNew, "api.example.com", "harmless.com", 1))
 	if msg := mustFail(t, showPluginManifest(), "Canary", "1.2.0"); !strings.Contains(msg, "doesn't match digest") || strings.Contains(msg, "harmless.com") {
 		t.Errorf("a manifest that doesn't match its digest: %s", msg)
+	}
+}
+
+func TestPluginLicense(t *testing.T) {
+	f := newPluginFake(t)
+	out := mustRun(t, showPluginLicense(), "Canary", "1.2.0")
+	if !strings.Contains(out, "Example License\n\nDo as you like") || strings.Contains(out, "\u009b") {
+		t.Errorf("the license was shown as %q", out)
+	}
+	// one that isn't the license the manifest names, which is the one a signature covers
+	f.on("GET /api/ingester-plugin-versions/"+digestNew+"/license", "Another License\n")
+	if msg := mustFail(t, showPluginLicense(), "Canary", "1.2.0"); !strings.Contains(msg, "isn't the one the manifest names") || strings.Contains(msg, "Another") {
+		t.Errorf("a license that doesn't match the manifest: %s", msg)
+	}
+	f.on("GET /api/ingester-plugin-versions/"+digestNew+"/manifest", "{}")
+	if msg := mustFail(t, showPluginLicense(), "Canary", "1.2.0"); !strings.Contains(msg, "doesn't match digest") {
+		t.Errorf("a license beside a manifest that doesn't match its digest: %s", msg)
 	}
 }
 
@@ -265,6 +284,7 @@ func TestPluginsOff(t *testing.T) {
 		"list":     mustFail(t, listPlugins(), "--csv"),
 		"get":      mustFail(t, getPlugins(), "Canary"),
 		"manifest": mustFail(t, showPluginManifest(), "Canary", "1.2.0"),
+		"license":  mustFail(t, showPluginLicense(), "Canary", "1.2.0"),
 		"upload":   mustFail(t, uploadPlugins(), file),
 		"enable":   mustFail(t, enablePlugin(), "Canary", "1.2.0"),
 		"disable":  mustFail(t, disablePlugins(), "Canary"),

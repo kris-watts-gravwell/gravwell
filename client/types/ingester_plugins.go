@@ -27,6 +27,9 @@ type IngesterPlugin struct {
 	// CredentialIDs are the credentials the plugin is offered to while OfferAll is false.
 	// Empty then means it is offered to no one.
 	CredentialIDs []string
+	// Icon is the enabled version's icon, or the highest stored version's while the plugin is disabled.
+	// See IngesterPluginVersion.Icon.
+	Icon string
 	// Version counts how often the record was stored. It isn't a version of the plugin's code.
 	Version int64
 }
@@ -60,8 +63,10 @@ type IngesterPluginVersion struct {
 	Digest string
 	Engine string
 	API    int
-	// Size is the manifest, script and signature together, in bytes.
+	// Size is all of the version's files together, in bytes.
 	Size int64
+	// Icon is an SVG image, which Gravwell rebuilt from the uploaded one to hold plain shapes and nothing else.
+	Icon string
 	// Signed is true if the version has a signature. It doesn't mean that an ingester trusts it.
 	Signed bool
 	// KeyID is the key the signature names. It is "" if the version has no signature.
@@ -115,10 +120,13 @@ const (
 	IngesterPluginTooLarge         = `too_large`
 	IngesterPluginInvalidSignature = `invalid_signature`
 	IngesterPluginInvalidManifest  = `invalid_manifest`
-	IngesterPluginUnpinnedSource   = `unpinned_source`
-	IngesterPluginConflict         = `conflict`
-	IngesterPluginInUse            = `in_use`
-	IngesterPluginInvalidRequest   = `invalid_request`
+	IngesterPluginInvalidLicense   = `invalid_license`
+	IngesterPluginInvalidIcon      = `invalid_icon`
+	// IngesterPluginUnpinnedSource means the script, license or icon isn't the one the manifest names.
+	IngesterPluginUnpinnedSource = `unpinned_source`
+	IngesterPluginConflict       = `conflict`
+	IngesterPluginInUse          = `in_use`
+	IngesterPluginInvalidRequest = `invalid_request`
 	// IngesterPluginConfigOff means the webserver has dynamic ingester configuration turned off.
 	IngesterPluginConfigOff = `ingester_config_off`
 	// IngesterPluginsOff means the webserver configures ingesters but doesn't hold plugins.
