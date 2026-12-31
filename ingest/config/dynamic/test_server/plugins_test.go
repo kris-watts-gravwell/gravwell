@@ -518,3 +518,40 @@ func rigSession(t *testing.T, ra rigAuth, api *server.API) *rpc.Session {
 	t.Cleanup(func() { s.Close() })
 	return s
 }
+
+// TestLastVersionCannotBeDeletedAroundTheRunnerRule covers the way round RemovePlugin that
+// deleting versions one at a time would be.  A runner that depends on the plugin stops the
+// plugin from being deleted; disabling the plugin and deleting its only version must not
+// get to the same place without that question being asked.
+func TestLastVersionCannotBeDeletedAroundTheRunnerRule(t *testing.T) {
+	h := newHarness(t)
+	canary := h.upload(t, realPlugin(t, `canary`))
+	h.enable(t, canary, true)
+	if err := h.store.ReplaceKinds(h.key(uuid.New()), `edge`, []dynamic.RunnerDefinition{loadedKind(canary)}); err != nil {
+		t.Fatal(err)
+	}
+	rd := dynamic.RunnerDefinition{Kind: canary.Kind, Name: `prod`, UUID: uuid.New(), CredentialID: h.cred.ID}
+	if err := h.store.PutRunner(rd); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.store.UpdatePlugin(server.Plugin{Kind: canary.Kind, OfferAll: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.DeletePluginVersion(canary.Digest); !errors.Is(err, server.ErrPluginInUse) {
+		t.Fatalf("deleting a disabled plugin's only version: %v, want ErrPluginInUse", err)
+	}
+	if _, body, _ := h.post(t, `/ui/plugins/delete-version?digest=`+canary.Digest, nil); !strings.Contains(body, `class="note bad"`) || !strings.Contains(body, `delete the plugin`) {
+		t.Errorf("the page deleted a plugin's only version, or did not say what to do instead:\n%s", body)
+	}
+	if _, err := h.store.Plugin(canary.Kind); err != nil {
+		t.Fatalf("the plugin is gone: %v", err)
+	}
+	// and the plugin delete still asks about the runner
+	if _, err := server.RemovePlugin(h.store, h.store, canary.Kind, false); !errors.Is(err, server.ErrPluginInUse) {
+		t.Errorf("deleting the plugin with a runner depending on it: %v, want ErrPluginInUse", err)
+	}
+	if _, err := h.store.Runner(rd.UUID); err != nil {
+		t.Errorf("the runner was removed: %v", err)
+	}
+}

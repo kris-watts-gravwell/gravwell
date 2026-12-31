@@ -161,9 +161,13 @@ type PluginStore interface {
 	// PluginVersions is every stored version.
 	PluginVersions() ([]PluginVersion, error)
 
-	// DeletePluginVersion removes one version.  The enabled version is refused with
-	// ErrPluginInUse: switch or disable first.  Removing a plugin's last version removes
-	// the plugin's record with it.  ErrNotFound when the digest is not stored.
+	// DeletePluginVersion removes one version.  Two are refused with ErrPluginInUse.  The
+	// enabled version: switch or disable first.  And a plugin's last version, enabled or
+	// not: a plugin with no version left is a deleted plugin, and deleting a plugin has
+	// a rule of its own about the runners that depend on it, see RemovePlugin.  Taking
+	// the last version away here would be a way round that rule, so the only way to
+	// remove a plugin is to delete the plugin.  ErrNotFound when the digest is not
+	// stored.
 	DeletePluginVersion(digest string) error
 
 	// Plugins is every plugin's record, and Plugin is one by kind or ErrNotFound.

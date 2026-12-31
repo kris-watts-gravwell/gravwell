@@ -408,7 +408,8 @@ func testPluginsUpdate(t *testing.T, ps PluginStore) {
 }
 
 // testPluginsDelete covers removal: the enabled version stays until something else is,
-// the last version takes the record with it, and deleting a plugin takes everything.
+// a plugin's last version cannot be taken away on its own, and deleting a plugin takes
+// everything.
 func testPluginsDelete(t *testing.T, ps PluginStore) {
 	v1, p1 := pluginOf(`okta`, `okta.example`, `1.0.0`)
 	v2, p2 := pluginOf(`okta`, `okta.example`, `1.1.0`)
@@ -433,15 +434,27 @@ func testPluginsDelete(t *testing.T, ps PluginStore) {
 	if err := ps.DeletePluginVersion(v1.Digest); !errors.Is(err, ErrNotFound) {
 		t.Errorf("deleting a version twice: %v, want ErrNotFound", err)
 	}
-	// disabled, the last version can go, and the plugin goes with it
+	// The last version does not go on its own, even with the plugin disabled.  A plugin
+	// with no version left is a deleted plugin, and deleting a plugin is where the
+	// runners that depend on it are asked about, see RemovePlugin: this would be the way
+	// round that.
 	mustEnable(t, ps, `okta`, ``, true)
-	if err := ps.DeletePluginVersion(v2.Digest); err != nil {
-		t.Fatalf("failed to delete the last version of a disabled plugin: %v", err)
+	if err := ps.DeletePluginVersion(v2.Digest); !errors.Is(err, ErrPluginInUse) {
+		t.Errorf("deleting a disabled plugin's last version: %v, want ErrPluginInUse", err)
 	}
-	if _, err := ps.Plugin(`okta`); !errors.Is(err, ErrNotFound) {
-		t.Error("a plugin with no versions left still has a record")
+	if _, err := ps.PluginVersion(v2.Digest); err != nil {
+		t.Fatalf("a refused delete removed the plugin's last version: %v", err)
 	}
-	// which frees the kind
+	if p, err := ps.Plugin(`okta`); err != nil || p.ID != `okta.example` {
+		t.Fatalf("a refused delete removed or changed the plugin's record: %+v, %v", p, err)
+	}
+	// deleting the plugin is how it goes, and that frees the kind
+	if err := ps.DeletePlugin(`okta`); err != nil {
+		t.Fatalf("failed to delete a plugin with one version left: %v", err)
+	}
+	if _, err := ps.PluginVersion(v2.Digest); !errors.Is(err, ErrNotFound) {
+		t.Error("deleting the plugin left its last version")
+	}
 	taken, tp := pluginOf(`okta`, `other.example`, `1.0.0`)
 	mustPut(t, ps, taken, tp)
 

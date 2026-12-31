@@ -159,7 +159,7 @@ func (s *Store) PluginVersions() (out []server.PluginVersion, err error) {
 	return
 }
 
-// DeletePluginVersion removes one version that is not the enabled one.
+// DeletePluginVersion removes one version that is neither the enabled one nor the last.
 func (s *Store) DeletePluginVersion(digest string) error {
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
@@ -172,13 +172,19 @@ func (s *Store) DeletePluginVersion(digest string) error {
 		return fmt.Errorf("%w: version %s of %s is the enabled one, enable another or disable the plugin first",
 			server.ErrPluginInUse, sp.version.Version, kind)
 	}
-	delete(s.pluginVersions, digest)
+	// the last version is not removed on its own.  That would delete the plugin without
+	// anybody asking what becomes of its runners, see server.RemovePlugin.
+	var others int
 	for _, other := range s.pluginVersions {
-		if other.version.Kind == kind {
-			return nil
+		if other.version.Kind == kind && other.version.Digest != digest {
+			others++
 		}
 	}
-	delete(s.plugins, kind) // that was its last version
+	if others == 0 {
+		return fmt.Errorf("%w: version %s is the only version of %s, delete the plugin instead",
+			server.ErrPluginInUse, sp.version.Version, kind)
+	}
+	delete(s.pluginVersions, digest)
 	return nil
 }
 
