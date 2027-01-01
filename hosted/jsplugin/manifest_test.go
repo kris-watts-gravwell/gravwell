@@ -80,6 +80,7 @@ func TestManifestValidation(t *testing.T) {
 		"schema":                 set("schema", 2),
 		"api":                    set("api", 99),
 		"kind with space":        set("kind", "My Plugin"),
+		"kind too long":          set("kind", strings.Repeat("k", 101)),
 		"kind with bracket":      set("kind", "x]\n[Global"),
 		"missing id":             set("id", ""),
 		"version":                set("version", "v1"),

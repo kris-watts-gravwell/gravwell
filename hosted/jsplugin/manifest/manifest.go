@@ -59,6 +59,9 @@ const (
 	// MinMemoryMB is the least JavaScript heap a plugin can be given.
 	MinMemoryMB = 8
 
+	// maxKind is what a webserver can store: the kind is the ID of the plugin's record.
+	maxKind = 100
+
 	maxStreams   = 128
 	maxVariables = 256
 	maxHosts     = 64
@@ -296,6 +299,8 @@ func (m *Manifest) validate() (err error) {
 	}
 	if !identRx.MatchString(m.Kind) {
 		return fmt.Errorf("kind %q is not a valid config section name", m.Kind)
+	} else if len(m.Kind) > maxKind {
+		return fmt.Errorf("the kind name is %d characters, the limit is %d", len(m.Kind), maxKind)
 	}
 	if m.ID == `` || strings.ContainsAny(m.ID, " \t\r\n") {
 		return fmt.Errorf("id %q is missing or contains whitespace", m.ID)
